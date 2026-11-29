@@ -1,35 +1,20 @@
 [package]
-edition = "2021"
 name = "ledmatrix"
-version = "0.2.0"
-
-[features]
-10k = []
-evt = []
+version.workspace = true
+edition.workspace = true
+license.workspace = true
 
 [dependencies]
-cortex-m.workspace = true
-cortex-m-rt.workspace = true
-embedded-hal.workspace = true
-
-defmt.workspace = true
-defmt-rtt.workspace = true
-
-#panic-probe.workspace = true
-rp2040-panic-usb-boot.workspace = true
-
-# Not using an external BSP, we've got the Framework Laptop 16 BSPs locally in this crate
-rp2040-hal.workspace = true
-rp2040-boot2.workspace = true
-
-# USB Serial
+ledmatrix-protocol.workspace = true
+ledmatrix-usb.workspace = true
 usb-device.workspace = true
-heapless.workspace = true
-usbd-serial.workspace = true
-fugit.workspace = true
-
-is31fl3741.workspace = true
-
-[dependencies.fl16-inputmodules]
-path = "../fl16-inputmodules"
-features = ["ledmatrix"]
+cortex-m = "0.7"
+cortex-m-rt = "0.7.3"
+embedded-hal = "1.0"
+embedded-hal-02 = { package = "embedded-hal", version = "0.2.7" }
+rp2040-hal = { version = "0.11", features = ["rt", "critical-section-impl"] }
+rp2040-boot2 = "0.3"
+rp2040-panic-usb-boot = "0.6.0"
+fugit = "0.3.7"
+crc = "3.0"
+is31fl3741 = { version = "0.4.0", default-features = false, features = ["framework_ledmatrix"] }

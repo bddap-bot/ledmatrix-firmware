@@ -1,233 +1,185 @@
-# Framework Laptop 16 - Input Module Firmware/Software
+# LED Matrix firmware
 
-This repository contains both the firmware for the Framework Laptop 16 input modules,
-as well as the tool to control them.
+Replacement firmware for the Framework Laptop 16 LED Matrix input module (9 × 34 white
+LEDs, an RP2040 and an IS31FL3741A driver), forked from
+[FrameworkComputer/inputmodule-rs](https://github.com/FrameworkComputer/inputmodule-rs).
 
-Rust firmware project setup based off of: https://github.com/rp-rs/rp2040-project-template
+What it is for: putting whole frames on the panel quickly, from a web page or any program,
+without root on Linux. Compared with the stock firmware:
 
-## Modules
+- **One frame, one command, one panel write.** A draw carries all 306 pixels, and the LED
+  driver is written only when what it shows changes. The stock firmware sends a greyscale
+  frame as nine column commands plus a "show" command and rewrites the whole panel after
+  each of them and on a 32 Hz timer.
+- **Three ways in, one behaviour.** The module is a composite USB device with a serial port,
+  a USB MIDI port (Web MIDI) and a vendor HID interface (WebHID, or `/dev/hidraw*`). Each is
+  a thin framing layer over the same command core, so every command behaves the same on all
+  three, with one exception: the bootloader reset is accepted only on the serial port, which
+  keeps it out of reach of MIDI software and of web pages using Web MIDI or WebHID.
+- **Five commands.** Everything else the stock firmware does (patterns, text, games, startup
+  animations, scrolling, debug mode, PWM frequency, the sleep command and its 60 s idle
+  timeout, the 1-bit and column draws) is gone.
+- **Off when dark.** The LED driver is shut down whenever nothing would be lit: an all-black
+  frame, brightness 0, the laptop asleep (its EC pulls the module connector's `SLEEP#` line
+  low; early boards that leave the line unconnected are detected at boot and ignore it), or
+  USB suspend. The next lit frame turns it back on.
 
-See pages of the individual modules for details about how they work and how
-they're controlled.
+## Commands
 
-- [LED Matrix](ledmatrix/README.md)
-- [Minimal C1 Input Module](c1minimal/README.md)
-- [2nd Display](b1display/README.md)
-- [QT PY RP2040](qtpy/README.md)
+A command is an opcode and a fixed-size argument; a reply starts with the opcode it
+answers. Bytes after the argument are ignored, since HID pads every command to the report
+size.
 
-## Generic Features
+| Opcode | Command | Argument | Reply |
+|---|---|---|---|
+| `01` | set brightness | 1 byte, 0–255 | none |
+| `02` | bootloader reset (serial only) | none | none: the module reboots into the UF2 bootloader |
+| `03` | get brightness | none | `03 <brightness>` |
+| `04` | get version | none | `04 <major> <minor> <patch> <pre-release 0/1> <bits per pixel>` |
+| `05` | draw | 192 bytes: the frame, packed | none |
+| | error | | `7F <code> <opcode>`: 1 unknown opcode, 2 too short, 3 not allowed on this transport |
 
-All modules are built with an RP2040 microcontroller
-Features that all modules share
+Brightness sets the driver's global current, so it costs one register write and leaves all
+grey levels intact. It starts at 51 (20 %), as in the stock firmware, and is not stored.
 
-- Firmware written in bare-metal Rust
-- Reset into RP2040 bootloader when firmware crashes/panics
-- Sleep Mode to save power
-- API over USB ACM Serial Port - Requires no Drivers on Windows and Linux
-  - Go to sleep
-  - Reset into bootloader
-  - Control and read module state (brightness, displayed image, ...)
+Replies are not held for a host that does not read them: serial queues up to 128 bytes of
+them, and MIDI and HID hold one at a time, so read each reply before asking again.
 
-## Control from the host
+### The frame
 
-To build your own application see the: [API command documentation](commands.md)
+Pixel `i = x + 9·y` (x = 0–8 across, y = 0–33 down, the same orientation as the stock
+firmware's draw commands) is a 5-bit code. The 306 codes are one big-endian bit stream:
+pixel `i` takes bits `5i … 5i+4` counted from the top bit of the first byte; the last 6 bits
+are zero. That is 192 bytes.
 
-Or use our `inputmodule-control` app, which you can download from the latest
-[GH Actions](https://github.com/FrameworkComputer/inputmodule-rs/actions) run or
-the [release page](https://github.com/FrameworkComputer/inputmodule-rs/releases).
+Code `c` means CIE 1976 lightness `L* = 100 · c / 31`. The firmware turns it into the
+driver's 8-bit PWM duty through relative luminance (`PWM` in `protocol/src/frame.rs`).
 
-For device specific commands, see their individual documentation pages.
+Why 5 bits: the driver's PWM is linear and 8 bits deep, and a single PWM step at the dark
+end is already 3.5 L*. With 32 evenly spaced lightness steps every code still lands on its
+own duty value (0, 1, 2, 3, 4, 5, 7, 9, … 196, 215, 234, 255). With 64 the darkest codes
+start sharing duty values (59 distinct values for 64 codes), and with 256 a third of the
+codes are duplicates (174 distinct). The depth is `BITS` in `protocol/src/frame.rs`, mirrored
+in `web/ledmatrix.js` and checked against it by the tests; the version reply reports it.
+Lowering it works as is; raising it fails the test that every code has its own duty value.
 
-### GUI and Python
-There are also a python library and GUI tool. See their [README](python/README.md).
+## Transports
 
-![](res/ledmatrixgui-home.png)
+All three are in one USB device, `32ac:0020`: interfaces 0–1 serial, 2–3 MIDI, 4 HID.
 
-###### Permissions on Linux
-To ensure that the input module's port is accessible, install the `udev` rule and trigger a reload:
+### Serial (CDC ACM)
 
-```sh
-sudo cp release/50-framework-inputmodule.rules /etc/udev/rules.d/
-sudo udevadm control --reload && sudo udevadm trigger
-```
+Both directions: `4C 4D <length, u16 little-endian> <message>` (`4C 4D` is "LM"). The length
+lets a message span any number of USB packets and several messages share one. Bytes that do
+not start a valid header are skipped until the next one. Opening or closing the port
+discards a half-received message. The baud rate is irrelevant.
 
-##### Common commands:
-
-###### Listing available devices
-
-```sh
-> inputmodule-control --list
-/dev/ttyACM0
-  VID     0x32AC
-  PID     0x0020
-  SN      FRAKDEAM0020110001
-  Product LED_Matrix
-/dev/ttyACM1
-  VID     0x32AC
-  PID     0x0021
-  SN      FRAKDEAM0000000000
-  Product B1_Display
-```
-
-###### Apply command to single device
-
-By default a command will be sent to all devices that can be found, to apply it
-to a single device, specify the COM port.
-In this example the command is targeted at `b1-display`, so it will only apply
-to this module type.
-
-```sh
-# Example on Linux
-> inputmodule-control --serial-dev /dev/ttyACM0 b1-display --pattern black
-
-# Example on Windows
-> inputmodule-control.exe --serial-dev COM5 b1-display --pattern black
-```
-
-###### Send command when device connects
-
-By default the app tries to connect with the device and aborts if it can't
-connect. But you might want to start the app, have it wait until the device is
-connected and then send the command.
-
-```
-> inputmodule-control b1-display --pattern black
-Failed to find serial device. Please manually specify with --serial-dev
-
-# No failure, waits until the device is connected, sends command and exits
-> inputmodule-control --wait-for-device b1-display --pattern black
-
-# If the device is already connected, it does nothing, just wait 1s.
-# This means you can run this command by a system service and restart it when
-# it finishes. Then it will only ever do anything if the device reconnects.
-> inputmodule-control --wait-for-device b1-display --pattern black
-Device already present. No need to wait. Not executing command.
-```
-
-## Update the Firmware
-
-First, put the module into bootloader mode.
-
-This can be done either by pressing the bootsel button while plugging it in or
-by using one of the following commands:
+The stock firmware's bootloader command is accepted as well, as the stock firmware takes
+it: a USB packet holding just `32 AC 02` (or `32 AC 02 00`) while no frame is in progress.
+So the vendor's tools can still reboot the module into the bootloader: `inputmodule-control led-matrix
+--bootloader`, the Python tool's bootloader and firmware-update commands, and the web tool's
+bootloader button. Everything else they send is ignored.
 
 ```sh
-inputmodule-control led-matrix --bootloader
-inputmodule-control b1-display --bootloader
-inputmodule-control c1-minimal --bootloader
+stty -F /dev/ttyACM0 raw -echo
+printf 'LM\x02\x00\x01\x80' > /dev/ttyACM0    # brightness 128
+printf 'LM\x01\x00\x02' > /dev/ttyACM0        # reboot into the bootloader
 ```
 
-Then the module will present itself in the same way as a USB thumb drive.
-Copy the UF2 firmware file onto it and the device will flash and reset automatically.
-Alternatively when building from source, run one of the following commands:
+### MIDI (system exclusive)
+
+Both directions: one message per SysEx, `F0 7D <message packed into 7-bit bytes> F7`. `7D`
+is the manufacturer ID MIDI sets aside for non-commercial use. Packing: each group of up to
+7 message bytes becomes a byte holding their top bits (bit `j` is the top bit of the group's
+byte `j`) followed by the group's bytes with the top bit cleared, so `n` bytes take
+`n + ⌈n/7⌉`; a draw is a 224-byte SysEx. Everything else, including other manufacturers'
+SysEx and malformed ones, is ignored.
+
+### HID (vendor usage page `0xFF4C`)
+
+One output report of 193 bytes and one input report of 64 bytes, without report IDs. The
+output report holds one command, zero-padded; the input report holds one reply,
+zero-padded. A draw is one report, sent as three full interrupt packets and a 1-byte one.
+With WebHID: `device.sendReport(0, report)`; replies arrive as `inputreport` events. With
+`/dev/hidraw*`: write a 0 byte (the report ID) followed by the report.
+
+### Without root on Linux
+
+- Web MIDI needs nothing: the browser asks for permission to use SysEx.
+- Serial: `/dev/ttyACM*` belongs to the `dialout` (or `uucp`) group; add yourself to it.
+- HID: `/dev/hidraw*` is root-only by default. This rule gives it to the logged-in user:
+
+  ```
+  # /etc/udev/rules.d/50-ledmatrix.rules
+  SUBSYSTEM=="hidraw", ATTRS{idVendor}=="32ac", ATTRS{idProduct}=="0020", TAG+="uaccess"
+  ```
+
+## The web page
+
+`web/index.html` draws on the panel over Web MIDI: paint pixels, load an image (scaled to
+9 × 34 and converted to lightness codes), set the brightness, read the version. Web MIDI
+needs a secure context, which `localhost` is, so serve the directory and open it in a
+Chromium-based browser (Firefox asks for a site permission add-on before it allows SysEx):
 
 ```sh
-cargo run -p ledmatrix
-cargo run -p b1display
-cargo run -p c1minimal
+python3 -m http.server -d web 8000    # then open http://localhost:8000
 ```
 
-## Building the firmware
-
-Dependencies: [Rust/rustup](https://rustup.rs/), pkg-config, libudev
-
-Prepare Rust toolchain (once):
+## Building
 
 ```sh
-rustup target install thumbv6m-none-eabi
-cargo install flip-link --locked
-cargo install cargo-make --locked
-cargo install elf2uf2-rs --locked
+rustup target add thumbv6m-none-eabi
+cargo install flip-link elf2uf2-rs
+cargo build --release -p ledmatrix --target thumbv6m-none-eabi
+elf2uf2-rs target/thumbv6m-none-eabi/release/ledmatrix ledmatrix.uf2
 ```
 
-Build:
+Tests run on the build machine, no hardware needed:
 
 ```sh
-cargo make --cwd ledmatrix
-cargo make --cwd b1display
-cargo make --cwd c1minimal
+cargo test                     # command core, codecs, panel writes, USB descriptors and transports
+node web/ledmatrix.test.mjs    # the page's encoder against web/vectors.json
 ```
 
-Generate the UF2 update file into `target/thumbv6m-none-eabi/release/`:
+`cargo test` drives the whole USB device (enumeration, descriptors, commands on each
+transport) through a simulated bus, and parses the HID report descriptor with an
+independent parser.
 
-```sh
-cargo make --cwd ledmatrix uf2
-cargo make --cwd b1display uf2
-cargo make --cwd c1minimal uf2
-```
+## Flashing
 
-## Building the Application
+The RP2040's UF2 bootloader is in its boot ROM and DIP switch 2 forces it, so an image that
+breaks USB can still be replaced.
 
-Dependencies: [Rust/rustup](https://rustup.rs/), pkg-config, libudev
+1. Enter the bootloader, either way:
+   - Hardware: with the module out of the laptop, set DIP switch 2 to ON, put it back in.
+   - Software: `stty -F /dev/ttyACM0 raw -echo; printf '\x32\xac\x02\x00' > /dev/ttyACM0`
+     (the stock firmware's command, which this firmware accepts too), or any of the vendor
+     tools listed under Serial.
+2. A drive named `RPI-RP2` appears. Copy `ledmatrix.uf2` onto it; the module reboots into
+   the new firmware.
+3. If you used the DIP switch, set it back to OFF and reinsert the module, or it will start
+   in the bootloader again.
 
-Currently have to specify the build target because it's not possible to specify a per package build target.
-Tracking issue: https://github.com/rust-lang/cargo/issues/9406
+After flashing, `lsusb -v -d 32ac:0020` shows `bcdDevice 0.30` and five interfaces (CDC
+control and data, Audio Control, MIDI Streaming, HID); the panel stays dark until the first
+lit frame.
 
-```sh
-# Install cargo-make to help build it
-cargo install cargo-make --locked
+### Back to stock
 
-# Build it
-> cargo make --cwd inputmodule-control
+Enter the bootloader as above and copy the official `ledmatrix.uf2` from the
+[vendor's releases](https://github.com/FrameworkComputer/inputmodule-rs/releases). The
+factory serial number lives in the last 4 KB of the first 1 MB of flash; this firmware's
+linker map ends below that block, and it only reads it.
 
-# Build and run it, showing the tool version
-> cargo make --cwd inputmodule-control run -- --version
-```
+## Layout
 
-## Using the Nix flake
+| Path | |
+|---|---|
+| `protocol/` | the command core (`State::respond`), frame format, panel write planning, and the serial, MIDI and HID codecs; no hardware, all host-tested |
+| `usb/` | the composite USB device: the CDC, MIDI and HID classes and the loop that feeds each into the core |
+| `ledmatrix/` | the firmware binary: board setup, the LED driver, the main loop |
+| `web/` | the Web MIDI page, its encoder and the shared test vectors |
 
-If you have Nix with flakes enabled, you can build and run everything without
-installing a toolchain yourself.
+## Licence
 
-```sh
-# Drop into a dev shell with rustup, flip-link, cargo-make, elf2uf2-rs, etc.
-nix develop
-
-# Build the host control tool (default package)
-nix build
-
-# Run it directly
-nix run . -- --list
-
-# Build firmware ELFs for a specific module
-nix build .#ledmatrix
-nix build .#b1display
-nix build .#c1minimal
-nix build .#qtpy
-```
-
-Each firmware build drops both the ELF and a ready-to-flash UF2 in
-`result/bin/`, e.g. `result/bin/ledmatrix.elf` and `result/bin/ledmatrix.uf2`.
-Put the module in bootloader mode and copy the `.uf2` onto the drive it
-exposes.
-
-### Check the firmware version of the device
-
-###### In-band using commandline
-
-```sh
-> inputmodule-control led-matrix --version
-Device Version: 0.2.0
-```
-
-###### By looking at the USB descriptor
-
-On Linux:
-
-```sh
-> lsusb -d 32ac: -v 2> /dev/null | grep -P 'ID 32ac|bcdDevice'
-Bus 003 Device 078: ID 32ac:0021 Framework Laptop 16 B1 Display
-  bcdDevice            0.10
-```
-
-## Rust Panic
-
-When the Rust code panics, the RP2040 resets itself into bootloader mode.
-This means a new firmware can be written to overwrite the old one.
-
-Additionally the panic message is written to XIP RAM, which can be read with [picotool](https://github.com/raspberrypi/picotool):
-
-```sh
-sudo picotool save -r 0x15000000 0x15004000 message.bin
-strings message.bin | head
-```
+MIT, as upstream; see [LICENSE](LICENSE).

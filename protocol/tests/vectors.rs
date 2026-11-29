@@ -1,0 +1,60 @@
+//! Byte-exact examples of every command and reply and its SysEx, in `web/vectors.json`, so
+//! the browser page's encoder is checked against the same bytes. `UPDATE_VECTORS=1`
+//! rewrites the file after an intended format change.
+
+use ledmatrix_protocol::command::{Command, Error, ErrorCode, Reply};
+use ledmatrix_protocol::frame::{Frame, LEVELS, PIXELS};
+use ledmatrix_protocol::{midi, VERSION};
+use serde_json::{json, Value};
+
+fn hex(b: &[u8]) -> String {
+    b.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn transports(message: &[u8]) -> Value {
+    json!({
+        "message": hex(message),
+        "sysex": hex(&midi::encode_sysex::<512>(message)),
+    })
+}
+
+fn vectors() -> Value {
+    let codes: [u8; PIXELS] = std::array::from_fn(|i| (i % LEVELS) as u8);
+    let commands = [
+        ("set_brightness", Command::SetBrightness(0xC8)),
+        ("get_brightness", Command::GetBrightness),
+        ("get_version", Command::GetVersion),
+        ("bootloader", Command::Bootloader),
+        ("draw", Command::Draw(Frame::from_codes(codes))),
+    ];
+    let replies = [
+        ("brightness", Reply::Brightness(0x33)),
+        ("version", Reply::Version(VERSION)),
+        (
+            "error",
+            Reply::Error(Error {
+                code: ErrorCode::NotPermitted,
+                opcode: 2,
+            }),
+        ),
+    ];
+    json!({
+        "draw_codes": codes.to_vec(),
+        "commands": commands.iter().map(|(n, c)| (n.to_string(), transports(&c.encode()))).collect::<serde_json::Map<_, _>>(),
+        "replies": replies.iter().map(|(n, r)| (n.to_string(), transports(&r.encode()))).collect::<serde_json::Map<_, _>>(),
+    })
+}
+
+#[test]
+fn vectors_file_matches_the_codecs() {
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../web/vectors.json");
+    let want = serde_json::to_string_pretty(&vectors()).unwrap() + "\n";
+    if std::env::var_os("UPDATE_VECTORS").is_some() {
+        std::fs::write(path, &want).unwrap();
+    }
+    let have = std::fs::read_to_string(path).unwrap_or_default();
+    assert!(
+        have == want,
+        "web/vectors.json is stale: rerun with UPDATE_VECTORS=1"
+    );
+}

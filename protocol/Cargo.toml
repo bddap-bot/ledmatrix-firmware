@@ -1,0 +1,13 @@
+[package]
+name = "ledmatrix-protocol"
+description = "Commands, state and wire formats of the LED Matrix firmware, free of any transport or hardware"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+# Only for the board's pixel-to-register table.
+is31fl3741 = { version = "0.4.0", default-features = false, features = ["framework_ledmatrix"] }
+
+[dev-dependencies]
+serde_json = "1"

@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>LED Matrix</title>
+<style>
+  body { font: 14px system-ui, sans-serif; background: #111; color: #ddd; display: flex; gap: 24px; padding: 24px; }
+  canvas { image-rendering: pixelated; cursor: crosshair; background: #000; border: 1px solid #333; touch-action: none; }
+  .controls { display: flex; flex-direction: column; gap: 12px; min-width: 220px; }
+  label { display: flex; flex-direction: column; gap: 4px; }
+  output { font-family: ui-monospace, monospace; white-space: pre; color: #8c8; }
+</style>
+<canvas id="panel" width="9" height="34" style="width: 180px; height: 680px"></canvas>
+<div class="controls">
+  <button id="connect">Connect</button>
+  <label>Brush <input id="brush" type="range" min="0"></label>
+  <label>Brightness <input id="brightness" type="range" min="0" max="255" value="51" disabled></label>
+  <label>Image <input id="image" type="file" accept="image/*"></label>
+  <button id="clear">Clear</button>
+  <button id="version" disabled>Version</button>
+  <output id="status"></output>
+</div>
+<script type="module">
+import { WIDTH, HEIGHT, PIXELS, MAX_CODE, command, decodeReply, codeFromSrgb, toSysex, fromSysex } from "./ledmatrix.js";
+
+const $ = (id) => document.getElementById(id);
+const codes = new Uint8Array(PIXELS);
+const ctx = $("panel").getContext("2d");
+let output = null, dirty = false;
+
+function render() {
+  const img = ctx.createImageData(WIDTH, HEIGHT);
+  codes.forEach((c, i) => {
+    const l = (100 * c) / MAX_CODE;
+    const y = l <= 8 ? l / 903.3 : ((l + 16) / 116) ** 3;
+    const s = 255 * (y <= 0.0031308 ? 12.92 * y : 1.055 * y ** (1 / 2.4) - 0.055);
+    img.data.set([s, s, s, 255], i * 4);
+  });
+  ctx.putImageData(img, 0, 0);
+}
+
+function changed() {
+  render();
+  if (!dirty) {
+    dirty = true;
+    requestAnimationFrame(() => {
+      dirty = false;
+      output?.send(toSysex(command.draw(codes)));
+    });
+  }
+}
+
+function paint(e) {
+  if (!(e.buttons & 1)) return;
+  const r = $("panel").getBoundingClientRect();
+  const x = Math.floor(((e.clientX - r.left) / r.width) * WIDTH);
+  const y = Math.floor(((e.clientY - r.top) / r.height) * HEIGHT);
+  if (x < 0 || y < 0 || x >= WIDTH || y >= HEIGHT) return;
+  codes[x + WIDTH * y] = +$("brush").value;
+  changed();
+}
+$("panel").addEventListener("pointerdown", paint);
+$("panel").addEventListener("pointermove", paint);
+
+$("clear").onclick = () => { codes.fill(0); changed(); };
+
+$("image").onchange = async () => {
+  const file = $("image").files[0];
+  if (!file) return;
+  const bitmap = await createImageBitmap(file);
+  const c = new OffscreenCanvas(WIDTH, HEIGHT).getContext("2d");
+  c.drawImage(bitmap, 0, 0, WIDTH, HEIGHT);
+  const px = c.getImageData(0, 0, WIDTH, HEIGHT).data;
+  for (let i = 0; i < PIXELS; i++) {
+    const luma = 0.2126 * px[4 * i] + 0.7152 * px[4 * i + 1] + 0.0722 * px[4 * i + 2];
+    codes[i] = codeFromSrgb(luma * (px[4 * i + 3] / 255));
+  }
+  changed();
+};
+
+$("brightness").oninput = () => output?.send(toSysex(command.setBrightness(+$("brightness").value)));
+$("version").onclick = () => output?.send(toSysex(command.getVersion()));
+
+$("connect").onclick = async () => {
+  try {
+    const midi = await navigator.requestMIDIAccess({ sysex: true });
+    const match = (ports) => [...ports.values()].find((p) => /LED Matrix/i.test(p.name));
+    output = match(midi.outputs);
+    const input = match(midi.inputs);
+    if (!output || !input) throw new Error("no LED Matrix MIDI port");
+    input.onmidimessage = ({ data }) => {
+      const reply = fromSysex(data);
+      const r = reply && decodeReply(reply);
+      if (!r) return;
+      if (r.brightness !== undefined) $("brightness").value = r.brightness;
+      $("status").textContent = JSON.stringify(r);
+    };
+    $("status").textContent = output.name;
+    $("brightness").disabled = $("version").disabled = false;
+    output.send(toSysex(command.getBrightness()));
+    changed();
+  } catch (e) {
+    $("status").textContent = String(e.message ?? e);
+  }
+};
+
+$("brush").max = $("brush").value = MAX_CODE;
+render();
+</script>
+</html>
