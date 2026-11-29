@@ -140,7 +140,8 @@ python3 -m http.server -d web 8000    # then open http://localhost:8000
 ## Animations from Python
 
 `examples/animate.py` plays slow greyscale animations over the MIDI port: a tree in the
-wind, a bubbling potion. Every 60 seconds it fades to another one picked at random. It needs
+wind, a bubbling potion, and the same tree as a dark silhouette in front of drifting clouds.
+Every 60 seconds it fades to another one picked at random. It needs
 only Python 3 (standard library) and access to the module's raw MIDI node, which an active
 local session has (see "Without root on Linux"). It only writes to that node, so it runs
 alongside a MIDI bridge or another program reading from the module. `--serial` uses the
@@ -149,6 +150,7 @@ serial port instead, for hosts where only that is open to you:
 ```sh
 python3 examples/animate.py                     # finds the module's MIDI port by its USB id
 python3 examples/animate.py --every 20          # switch every 20 s
+python3 examples/animate.py --only silhouette   # play just this one
 python3 examples/animate.py --port /dev/snd/midiC2D0
 python3 examples/animate.py --serial            # the serial port, found the same way
 python3 examples/animate.py --serial --port /dev/ttyACM1

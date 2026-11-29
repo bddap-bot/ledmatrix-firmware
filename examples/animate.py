@@ -81,10 +81,11 @@ def canvas():
     return [0.0] * (WIDTH * HEIGHT)
 
 
-def paint(img, shade):
+def paint(img, shade, box=(0, 0, WIDTH, HEIGHT)):
     """`shade(x, y)` returns (lightness, coverage) at a pixel centre; layers paint in order."""
-    for y in range(HEIGHT):
-        for x in range(WIDTH):
+    x0, y0, x1, y1 = box
+    for y in range(max(int(y0), 0), min(math.ceil(y1), HEIGHT)):
+        for x in range(max(int(x0), 0), min(math.ceil(x1), WIDTH)):
             value, alpha = shade(x, y)
             if alpha > 0:
                 i = x + WIDTH * y
@@ -115,8 +116,10 @@ CLUMPS = [
 BRANCHES = [(0.55, 1.6, 11.6), (0.62, 6.6, 12.0), (0.75, 3.0, 14.0)]
 
 
-def tree(t):
-    img = canvas()
+GROUND = 32.5
+
+
+def tree_shape(t, scale=(1.0, 1.0)):
     bend = 2.0 * (wind(t) - 0.3)
     bx, by = TREE_BASE
 
@@ -127,22 +130,34 @@ def tree(t):
         lift = min(max((by - y) / TREE_HEIGHT, 0.0), 1.2)
         return bend * lift * lift - 0.3
 
-    paint(img, lambda x, y: (0.16, coverage(32.5 - y)))
-
     limbs = [(trunk_point(k / 8), trunk_point((k + 1) / 8), 1.15 - 0.6 * k / 8) for k in range(8)]
-    for s, tx, ty in BRANCHES:
-        limbs.append((trunk_point(s), (tx + sway(ty), ty), 0.45))
+    limbs += [(trunk_point(s), (tx + sway(ty), ty), 0.45) for s, tx, ty in BRANCHES]
+    clumps = [
+        (cx + sway(cy) + 0.25 * math.sin(t * 2 * math.pi / (2.7 + 0.41 * k) + 1.7 * k), cy, r)
+        for k, (cx, cy, r) in enumerate(CLUMPS)
+    ]
+    sx, sy = scale
 
-    def wood(x, y):
-        d = min(segment_distance(x, y, *a, *b) - w for a, b, w in limbs)
-        return 0.34, coverage(d)
+    def at(x, y):
+        return bx + (x - bx) * sx, by + (y - by) * sy
 
-    paint(img, wood)
+    return (
+        [(at(*a), at(*b), w * sx) for a, b, w in limbs],
+        [(*at(cx, cy), r * sx) for cx, cy, r in clumps],
+    )
 
-    for k, (cx, cy, r) in enumerate(CLUMPS):
-        flutter = 0.25 * math.sin(t * 2 * math.pi / (2.7 + 0.41 * k) + 1.7 * k)
-        cx += sway(cy) + flutter
 
+def wood_distance(x, y, limbs):
+    return min(segment_distance(x, y, *a, *b) - w for a, b, w in limbs)
+
+
+def tree(t):
+    img = canvas()
+    limbs, clumps = tree_shape(t)
+    paint(img, lambda x, y: (0.16, coverage(GROUND - y)))
+    paint(img, lambda x, y: (0.34, coverage(wood_distance(x, y, limbs))))
+
+    for k, (cx, cy, r) in enumerate(clumps):
         def clump(x, y, cx=cx, cy=cy, r=r, k=k):
             nx, ny = (x - cx) / r, (y - cy) / r
             rustle = 0.06 * math.sin(1.1 * x + 1.7 * y + k + t * 2 * math.pi / 3.3)
@@ -237,17 +252,83 @@ def potion(t):
     return img
 
 
-ANIMATIONS = {"tree": tree, "potion": potion}
+CLOUD_EVERY = 9.0
+CLOUD_JITTER = 4.0
+SLOWEST_CLOUD = 0.16
+CLOUD_MARGIN = 6.0
+CLOUD_SOFT = 0.8
+LEAF_SOFT = 0.9
+SILHOUETTE_SCALE = (0.8, 0.6)
 
 
-def show(every, rng):
-    names = sorted(ANIMATIONS)
+def clouds(t):
+    crossing = (WIDTH + 2 * CLOUD_MARGIN) / SLOWEST_CLOUD
+    for k in range(math.floor((t - crossing - CLOUD_JITTER) / CLOUD_EVERY), math.floor(t / CLOUD_EVERY) + 1):
+        born = k * CLOUD_EVERY + CLOUD_JITTER * hash01("cloud", k)
+        cx = -CLOUD_MARGIN + (SLOWEST_CLOUD + 0.12 * hash01("drift", k)) * (t - born)
+        if not -CLOUD_MARGIN <= cx <= WIDTH + CLOUD_MARGIN:
+            continue
+        cy = 5.0 + 21.0 * hash01("height", k)
+        half = 1.8 + 1.4 * hash01("width", k)
+        count = 2 + round(hash01("puffs", k))
+        puffs = [
+            (
+                cx + half * (((j + 0.5) / count + 0.2 * (hash01("px", k, j) - 0.5)) * 2 - 1) * 0.8,
+                cy - 0.5 - 1.2 * hash01("py", k, j),
+                0.9 + 1.0 * hash01("pr", k, j),
+            )
+            for j in range(count)
+        ]
+        bright = 0.8 + 0.2 * hash01("bright", k)
+
+        def cloud(x, y, cx=cx, cy=cy, half=half, puffs=puffs, bright=bright):
+            base = math.hypot(max(abs(x - cx) - half + 0.8, 0.0) / 0.8, (y - cy) / 0.8) * 0.8 - 0.8
+            d = min([base] + [math.hypot(x - px, y - py) - r for px, py, r in puffs])
+            return bright * (1.0 - 0.3 * smoothstep(cy - 2.0, cy + 0.8, y)), coverage(d, soft=CLOUD_SOFT)
+
+        reach = CLOUD_SOFT
+        box = (
+            min([cx - half] + [px - r for px, _, r in puffs]) - reach,
+            min([cy - 0.8] + [py - r for _, py, r in puffs]) - reach,
+            max([cx + half] + [px + r for px, _, r in puffs]) + reach,
+            max([cy + 0.8] + [py + r for _, py, r in puffs]) + reach,
+        )
+        yield cloud, box
+
+
+def sky(t):
+    img = canvas()
+    paint(img, lambda x, y: (0.22 + 0.16 * smoothstep(0, GROUND, y), 1.0))
+    for cloud, box in clouds(t):
+        paint(img, cloud, box)
+    return img
+
+
+def silhouette(t):
+    img = sky(t)
+    limbs, clumps = tree_shape(t, SILHOUETTE_SCALE)
+    paint(img, lambda x, y: (0.0, coverage(GROUND - y)))
+    paint(img, lambda x, y: (0.0, coverage(wood_distance(x, y, limbs))))
+
+    for k, (cx, cy, r) in enumerate(clumps):
+        def leaves(x, y, cx=cx, cy=cy, r=r, k=k):
+            gaps = math.sin(2.1 * x + 1.3 * y + k + t * 2 * math.pi / 11.0) * math.sin(1.7 * y - 1.1 * x + 2 * k)
+            return 0.0, (1.0 - 0.7 * smoothstep(0.35, 1.0, gaps)) * coverage(math.hypot(x - cx, y - cy) - r, soft=LEAF_SOFT)
+
+        paint(img, leaves, (cx - r - LEAF_SOFT, cy - r - LEAF_SOFT, cx + r + LEAF_SOFT, cy + r + LEAF_SOFT))
+    return img
+
+
+ANIMATIONS = {"tree": tree, "potion": potion, "silhouette": silhouette}
+
+
+def show(every, rng, names=sorted(ANIMATIONS)):
     current, previous, switched = rng.choice(names), None, 0.0
 
     def at(t):
         nonlocal current, previous, switched
-        if t - switched >= every:
-            previous, current = current, rng.choice([n for n in names if n != current] or names)
+        if t - switched >= every and len(names) > 1:
+            previous, current = current, rng.choice([n for n in names if n != current])
             switched = t
         img = ANIMATIONS[current](t)
         mix = smoothstep(0, min(FADE, every / 2), t - switched)
@@ -346,6 +427,7 @@ def options(argv=None):
     parser = argparse.ArgumentParser(description="Play slow greyscale animations on the LED Matrix.")
     parser.add_argument("--every", type=float, default=60.0, metavar="SECONDS",
                         help="switch to another random animation this often (default 60)")
+    parser.add_argument("--only", choices=sorted(ANIMATIONS), help="play only this animation")
     parser.add_argument("--serial", dest="transport", action="store_const", const=SERIAL, default=MIDI,
                         help="use the serial port instead of MIDI")
     parser.add_argument("--port", help="the MIDI (/dev/snd/midiC*D*) or, with --serial, serial device "
@@ -368,7 +450,7 @@ def main():
     for sig in (signal.SIGINT, signal.SIGTERM):
         signal.signal(sig, lambda *_: stop.append(sig))
 
-    at = show(args.every, random.Random())
+    at = show(args.every, random.Random(), [args.only] if args.only else sorted(ANIMATIONS))
     start = time.monotonic()
     while not stop:
         t = time.monotonic() - start

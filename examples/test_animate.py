@@ -13,6 +13,10 @@ import animate
 VECTORS = json.loads((Path(__file__).parent.parent / "web" / "vectors.json").read_text())
 
 
+def every_animation(frames):
+    return [draw(i / animate.FPS) for draw in animate.ANIMATIONS.values() for i in range(frames)]
+
+
 def unpack(packed):
     bits = int.from_bytes(packed, "big")
     total = len(packed) * 8
@@ -88,8 +92,7 @@ class Encoding(unittest.TestCase):
 
 class Playback(unittest.TestCase):
     def test_frames_on_a_serial_port_decode_to_the_rendered_pixels(self):
-        at = animate.show(1.5, random.Random(7))
-        rendered = [at(i / animate.FPS) for i in range(120)]
+        rendered = every_animation(40)
 
         master, slave = pty.openpty()
         port = os.open(os.ttyname(slave), os.O_RDWR | os.O_NOCTTY)
@@ -124,8 +127,7 @@ class Playback(unittest.TestCase):
                     os.close(each)
 
     def test_frames_on_a_midi_port_decode_to_the_rendered_pixels(self):
-        at = animate.show(1.5, random.Random(7))
-        rendered = [at(i / animate.FPS) for i in range(120)]
+        rendered = every_animation(40)
 
         with tempfile.TemporaryDirectory() as tmp:
             node = os.path.join(tmp, "midiC1D0")
@@ -174,13 +176,51 @@ class Playback(unittest.TestCase):
         self.assertNotEqual(fading, animate.ANIMATIONS[second](every + 0.5))
 
     def test_motion_and_fades_are_gradual(self):
-        at = animate.show(8.0, random.Random(1))
-        previous = animate.to_codes(at(0.0))
-        for i in range(1, 20 * animate.FPS):
-            codes = animate.to_codes(at(i / animate.FPS))
-            step = max(abs(a - b) for a, b in zip(codes, previous))
-            self.assertLessEqual(step, 3, f"a pixel jumps {step} codes at frame {i}")
-            previous = codes
+        plays = dict(animate.ANIMATIONS)
+        plays["rotation"] = animate.show(4.0, random.Random(1))
+        for name, at in plays.items():
+            for start in (0, 250 * animate.FPS):
+                previous = animate.to_codes(at(start / animate.FPS))
+                for i in range(start + 1, start + 20 * animate.FPS):
+                    codes = animate.to_codes(at(i / animate.FPS))
+                    step = max(abs(a - b) for a, b in zip(codes, previous))
+                    self.assertLessEqual(step, 3, f"{name}: a pixel jumps {step} codes at frame {i}")
+                    previous = codes
+
+    def test_no_frame_jumps_while_the_tree_sways_fastest(self):
+        rng = random.Random(5)
+        dt = 1 / animate.FPS
+
+        def sway_speed(t):
+            return max(abs(a[0] - b[0]) for a, b in zip(animate.tree_shape(t)[1], animate.tree_shape(t + dt)[1]))
+
+        fastest = sorted((rng.uniform(0, 3600) for _ in range(20000)), key=sway_speed)[-150:]
+        for name, draw in animate.ANIMATIONS.items():
+            for t in fastest:
+                before, after = animate.to_codes(draw(t)), animate.to_codes(draw(t + dt))
+                step = max(abs(a - b) for a, b in zip(before, after))
+                self.assertLessEqual(step, 3, f"{name}: a pixel jumps {step} codes at t={t:.2f}")
+
+    def test_only_plays_the_named_animations(self):
+        self.assertEqual(animate.options(["--only", "silhouette"]).only, "silhouette")
+        at = animate.show(1.0, random.Random(2), ["silhouette"])
+        for i in range(0, 4 * animate.FPS, 7):
+            self.assertEqual(at(i / animate.FPS), animate.silhouette(i / animate.FPS))
+
+
+class Silhouette(unittest.TestCase):
+    def test_the_tree_hides_drifting_clouds_wholly_at_the_trunk_and_partly_at_its_edges(self):
+        times = [5.0 * k for k in range(24)]
+        skies = [animate.sky(t) for t in times]
+        frames = [animate.silhouette(t) for t in times]
+
+        trunk = [int(animate.TREE_BASE[0]) + animate.WIDTH * y for y in (30, 31)]
+        self.assertLess(max(f[i] for f in frames for i in trunk), 0.05)
+        partly = [
+            1 - f / s for frame, sky in zip(frames, skies) for f, s in zip(frame, sky) if s > 0.6 and 0.2 < f / s < 0.8
+        ]
+        self.assertGreater(len(partly), 50, "bright cloud shows through the tree's edges and gaps")
+        self.assertGreater(max(max(abs(a - b) for a, b in zip(skies[0], s)) for s in skies), 0.4, "the clouds move")
 
 
 if __name__ == "__main__":
