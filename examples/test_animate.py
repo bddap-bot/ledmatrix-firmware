@@ -1,7 +1,9 @@
+import fcntl
 import json
 import os
 import pty
 import random
+import tempfile
 import threading
 import unittest
 from pathlib import Path
@@ -28,6 +30,36 @@ def read_frames(fd, count):
     return [stream[k * size : (k + 1) * size] for k in range(count)]
 
 
+def read_sysex(fd, count):
+    stream = b""
+    while stream.count(animate.SYSEX_END) < count:
+        stream += os.read(fd, 65536)
+    return [m + bytes([animate.SYSEX_END]) for m in stream.split(bytes([animate.SYSEX_END]))[:count]]
+
+
+def unpack_sysex(sysex):
+    assert sysex[:2] == bytes([0xF0, 0x7D]) and sysex[-1] == 0xF7
+    packed = sysex[2:-1]
+    assert all(b < 0x80 for b in packed)
+    out = bytearray()
+    for at in range(0, len(packed), 8):
+        tops, *data = packed[at : at + 8]
+        out += bytes(b | ((tops >> j) & 1) << 7 for j, b in enumerate(data))
+    return bytes(out)
+
+
+def fake_usb_node(root, cls, name, ids, interface_path):
+    usb = root / "devices" / "usb1" / "1-2"
+    usb.mkdir(parents=True, exist_ok=True)
+    for f, value in zip(("idVendor", "idProduct"), ids):
+        (usb / f).write_text(value + "\n")
+    target = usb / interface_path
+    target.mkdir(parents=True)
+    node = root / "class" / cls / name
+    node.mkdir(parents=True)
+    (node / "device").symlink_to(target)
+
+
 def answer_version(fd, reply):
     request = b""
     while len(request) < 5:
@@ -46,9 +78,12 @@ class Encoding(unittest.TestCase):
         self.assertEqual(animate.serial_frame(message).hex(), VECTORS["commands"]["draw"]["serial"])
         self.assertEqual(unpack(message[1:]), codes)
 
-    def test_depth_matches_the_firmware(self):
-        version = bytes.fromhex(VECTORS["replies"]["version"]["message"])
-        self.assertEqual(version[5], animate.BITS)
+    def test_every_command_matches_the_firmware_vectors_on_both_transports(self):
+        for name, vector in VECTORS["commands"].items():
+            message = bytes.fromhex(vector["message"])
+            self.assertEqual(animate.serial_frame(message).hex(), vector["serial"], name)
+            self.assertEqual(animate.sysex(message).hex(), vector["sysex"], name)
+            self.assertEqual(unpack_sysex(animate.sysex(message)), message, name)
 
 
 class Playback(unittest.TestCase):
@@ -57,8 +92,9 @@ class Playback(unittest.TestCase):
         rendered = [at(i / animate.FPS) for i in range(120)]
 
         master, slave = pty.openpty()
-        port = animate.open_port(os.ttyname(slave))
-        writer = threading.Thread(target=lambda: [animate.send(port, img) for img in rendered])
+        port = os.open(os.ttyname(slave), os.O_RDWR | os.O_NOCTTY)
+        animate.tty.setraw(port)
+        writer = threading.Thread(target=lambda: [animate.send(port, img, animate.SERIAL) for img in rendered])
         writer.start()
         received = read_frames(master, len(rendered))
         writer.join()
@@ -79,13 +115,50 @@ class Playback(unittest.TestCase):
             requests = []
             responder = threading.Thread(target=lambda: requests.append(answer_version(master, reply)))
             responder.start()
-            fd = animate.connect(os.ttyname(slave))
+            fd = animate.connect(animate.SERIAL, os.ttyname(slave))
             responder.join()
             self.assertEqual(requests, [get_version])
             self.assertEqual(fd is not None, connects)
             for each in (fd, slave, master):
                 if each is not None:
                     os.close(each)
+
+    def test_frames_on_a_midi_port_decode_to_the_rendered_pixels(self):
+        at = animate.show(1.5, random.Random(7))
+        rendered = [at(i / animate.FPS) for i in range(120)]
+
+        with tempfile.TemporaryDirectory() as tmp:
+            node = os.path.join(tmp, "midiC1D0")
+            os.mkfifo(node)
+            received = []
+            reader = threading.Thread(target=lambda: received.extend(read_sysex(os.open(node, os.O_RDONLY), 120)))
+            reader.start()
+            port = animate.connect(animate.MIDI, node)
+            self.assertEqual(fcntl.fcntl(port, fcntl.F_GETFL) & os.O_ACCMODE, os.O_WRONLY)
+            for img in rendered:
+                animate.send(port, img, animate.MIDI)
+            os.close(port)
+            reader.join()
+
+        self.assertEqual(len(received), len(rendered))
+        for sysex, img in zip(received, rendered):
+            message = unpack_sysex(sysex)
+            self.assertEqual(message[0], animate.DRAW)
+            self.assertEqual(unpack(message[1:]), animate.to_codes(img))
+
+    def test_midi_is_the_default_and_serial_takes_a_flag(self):
+        self.assertIs(animate.options([]).transport, animate.MIDI)
+        self.assertIs(animate.options(["--serial"]).transport, animate.SERIAL)
+
+    def test_finds_only_this_modules_midi_and_serial_nodes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            fake_usb_node(root, "sound", "midiC2D0", animate.USB_ID, "1-2:1.2/sound/card2")
+            fake_usb_node(root / "other", "sound", "midiC1D0", ("1234", "0020"), "1-2:1.0/sound/card1")
+            (root / "class" / "sound" / "midiC1D0").symlink_to(root / "other" / "class" / "sound" / "midiC1D0")
+            fake_usb_node(root, "tty", "ttyACM0", animate.USB_ID, "1-2:1.0/tty/ttyACM0")
+            self.assertEqual(animate.find_ports(animate.MIDI, root), ["/dev/snd/midiC2D0"])
+            self.assertEqual(animate.find_ports(animate.SERIAL, root), ["/dev/ttyACM0"])
 
     def test_switches_to_another_animation_every_period_with_a_fade(self):
         every, fps = 2.0, animate.FPS

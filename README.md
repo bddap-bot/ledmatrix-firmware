@@ -95,6 +95,9 @@ byte `j`) followed by the group's bytes with the top bit cleared, so `n` bytes t
 `n + ⌈n/7⌉`; a draw is a 224-byte SysEx. Everything else, including other manufacturers'
 SysEx and malformed ones, is ignored.
 
+On USB that draw is 75 four-byte MIDI event packets: 300 bytes, five 64-byte bulk packets.
+At 30 frames a second that is 9 kB/s, a small fraction of what full-speed USB carries.
+
 ### HID (vendor usage page `0xFF4C`)
 
 One output report of 193 bytes and one input report of 64 bytes, without report IDs. The
@@ -105,7 +108,16 @@ With WebHID: `device.sendReport(0, report)`; replies arrive as `inputreport` eve
 
 ### Without root on Linux
 
-- Web MIDI needs nothing: the browser asks for permission to use SysEx.
+- MIDI needs nothing while you are the user of the active local session: logged in at the
+  machine itself (desktop or text console), with that session in front. systemd's
+  `70-uaccess.rules` tags every sound device, the raw MIDI nodes `/dev/snd/midiC*D*`
+  included, and systemd-logind gives that user an access ACL on them, so any of their
+  processes can open them, over SSH too, for as long as the session stays in front. It does
+  not hold for other users, while no session of yours is the active one (nobody logged in at
+  the machine, or another user's session in front), or on a system without systemd-logind;
+  there, membership of the `audio` group, which owns `/dev/snd/*`, grants the same access.
+- Web MIDI uses the sequencer, `/dev/snd/seq`, which the same rule covers; the browser also
+  asks for permission to use SysEx.
 - Serial: `/dev/ttyACM*` belongs to the `dialout` (or `uucp`) group; add yourself to it.
 - HID: `/dev/hidraw*` is root-only by default. This rule gives it to the logged-in user:
 
@@ -127,14 +139,19 @@ python3 -m http.server -d web 8000    # then open http://localhost:8000
 
 ## Animations from Python
 
-`examples/animate.py` plays slow greyscale animations over the serial port: a tree in the
+`examples/animate.py` plays slow greyscale animations over the MIDI port: a tree in the
 wind, a bubbling potion. Every 60 seconds it fades to another one picked at random. It needs
-only Python 3 (standard library) and access to the serial port (see "Without root on Linux"):
+only Python 3 (standard library) and access to the module's raw MIDI node, which an active
+local session has (see "Without root on Linux"). It only writes to that node, so it runs
+alongside a MIDI bridge or another program reading from the module. `--serial` uses the
+serial port instead, for hosts where only that is open to you:
 
 ```sh
-python3 examples/animate.py                     # finds the module by its USB id
+python3 examples/animate.py                     # finds the module's MIDI port by its USB id
 python3 examples/animate.py --every 20          # switch every 20 s
-python3 examples/animate.py --port /dev/ttyACM1
+python3 examples/animate.py --port /dev/snd/midiC2D0
+python3 examples/animate.py --serial            # the serial port, found the same way
+python3 examples/animate.py --serial --port /dev/ttyACM1
 ```
 
 Ctrl-C blanks the panel and exits.
@@ -153,7 +170,7 @@ Tests run on the build machine, no hardware needed:
 ```sh
 cargo test                     # command core, codecs, panel writes, USB descriptors and transports
 node web/ledmatrix.test.mjs    # the page's encoder against web/vectors.json
-python3 -m unittest discover -s examples   # the animation script's encoder and serial output
+python3 -m unittest discover -s examples   # the animation script's encoders, MIDI and serial output
 ```
 
 `cargo test` drives the whole USB device (enumeration, descriptors, commands on each

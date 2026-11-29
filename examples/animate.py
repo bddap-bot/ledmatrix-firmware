@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Slow greyscale animations for the LED Matrix, sent over its serial port."""
+"""Slow greyscale animations for the LED Matrix, sent over its MIDI port (or its serial port)."""
 
 import argparse
-import glob
+import errno
 import math
 import os
 import random
@@ -12,6 +12,7 @@ import sys
 import time
 import tty
 from pathlib import Path
+from typing import Callable, NamedTuple
 
 WIDTH, HEIGHT = 9, 34
 BITS = 5
@@ -20,6 +21,7 @@ GET_VERSION = 0x04
 DRAW = 0x05
 VERSION_REPLY = b"LM\x06\x00\x04"
 USB_ID = ("32ac", "0020")
+SYSEX_START, MANUFACTURER, SYSEX_END = 0xF0, 0x7D, 0xF7
 FPS = 30
 FADE = 4.0
 
@@ -40,6 +42,16 @@ def draw_command(codes):
 
 def serial_frame(message):
     return b"LM" + len(message).to_bytes(2, "little") + message
+
+
+def sysex(message):
+    out = bytearray([SYSEX_START, MANUFACTURER])
+    for at in range(0, len(message), 7):
+        group = message[at : at + 7]
+        out.append(sum((b >> 7) << j for j, b in enumerate(group)))
+        out += bytes(b & 0x7F for b in group)
+    out.append(SYSEX_END)
+    return bytes(out)
 
 
 def to_codes(lightness):
@@ -247,23 +259,49 @@ def show(every, rng):
     return at
 
 
-def find_ports():
-    ports = []
-    for path in sorted(glob.glob("/sys/class/tty/ttyACM*")):
-        usb = Path(os.path.realpath(os.path.join(path, "device", "..")))
+def usb_ids(node):
+    path = Path(os.path.realpath(node / "device"))
+    for parent in (path, *path.parents):
         try:
-            ids = tuple((usb / f).read_text().strip() for f in ("idVendor", "idProduct"))
+            return tuple((parent / f).read_text().strip() for f in ("idVendor", "idProduct"))
         except OSError:
             continue
-        if ids == USB_ID:
-            ports.append("/dev/" + os.path.basename(path))
-    return ports
+    return None
 
 
-def open_port(path):
+def find_ports(transport, sys_root="/sys"):
+    nodes = sorted(Path(sys_root).glob(transport.sysfs))
+    return [transport.dev_dir + n.name for n in nodes if usb_ids(n) == USB_ID]
+
+
+def open_serial(path):
     fd = os.open(path, os.O_RDWR | os.O_NOCTTY)
-    tty.setraw(fd)
-    return fd
+    try:
+        tty.setraw(fd)
+        if speaks_this_firmware(fd):
+            return fd
+    except OSError:
+        pass
+    os.close(fd)
+    return None
+
+
+def open_midi(path):
+    """The stock firmware has no MIDI interface, so finding one stands in for the version
+    check. Write-only, so a program reading the port's input side does not make it busy."""
+    return os.open(path, os.O_WRONLY)
+
+
+class Transport(NamedTuple):
+    sysfs: str
+    dev_dir: str
+    open: Callable
+    frame: Callable
+    denied: str
+
+
+SERIAL = Transport("class/tty/ttyACM*", "/dev/", open_serial, serial_frame, "")
+MIDI = Transport("class/sound/midiC*D*", "/dev/snd/", open_midi, sysex, "; --serial uses the serial port instead")
 
 
 def speaks_this_firmware(fd, timeout=1.0):
@@ -281,39 +319,48 @@ def speaks_this_firmware(fd, timeout=1.0):
         reply += os.read(fd, 256)
 
 
-def connect(port):
-    for path in [port] if port else find_ports():
+def connect(transport, port, retrying=False):
+    """Retrying after a replug skips ports it may not open yet: udev sets their access a
+    moment after the node appears."""
+    for path in [port] if port else find_ports(transport):
         try:
-            fd = open_port(path)
-        except PermissionError:
-            sys.exit(f"cannot open {path}: add yourself to the group that owns it (ls -l {path})")
-        except OSError:
-            continue
-        try:
-            if speaks_this_firmware(fd):
-                return fd
-        except OSError:
-            pass
-        os.close(fd)
+            fd = transport.open(path)
+        except OSError as e:
+            if retrying or e.errno not in (errno.EACCES, errno.EPERM, errno.EBUSY):
+                continue
+            if e.errno == errno.EBUSY:
+                sys.exit(f"{path} is busy: another program is sending to it{transport.denied}")
+            sys.exit(f"cannot open {path}: see \"Without root on Linux\" in the README{transport.denied}")
+        if fd is not None:
+            return fd
     return None
 
 
-def send(fd, lightness):
-    data = serial_frame(draw_command(to_codes(lightness)))
+def send(fd, lightness, transport):
+    data = transport.frame(draw_command(to_codes(lightness)))
     while data:
         data = data[os.write(fd, data):]
 
 
-def main():
+def options(argv=None):
     parser = argparse.ArgumentParser(description="Play slow greyscale animations on the LED Matrix.")
     parser.add_argument("--every", type=float, default=60.0, metavar="SECONDS",
                         help="switch to another random animation this often (default 60)")
-    parser.add_argument("--port", help="serial device (default: the first LED Matrix running this firmware)")
-    args = parser.parse_args()
+    parser.add_argument("--serial", dest="transport", action="store_const", const=SERIAL, default=MIDI,
+                        help="use the serial port instead of MIDI")
+    parser.add_argument("--port", help="the MIDI (/dev/snd/midiC*D*) or, with --serial, serial device "
+                        "(default: the first LED Matrix running this firmware)")
+    args = parser.parse_args(argv)
     if args.every <= 0:
         parser.error("--every must be positive")
+    return args
 
-    fd = connect(args.port)
+
+def main():
+    args = options()
+    transport = args.transport
+
+    fd = connect(transport, args.port)
     if fd is None:
         sys.exit(f"no answer from {args.port or 'any LED Matrix (USB 32ac:0020)'}: is this firmware on it?")
 
@@ -326,18 +373,18 @@ def main():
     while not stop:
         t = time.monotonic() - start
         try:
-            send(fd, at(t))
+            send(fd, at(t), transport)
         except OSError:
             os.close(fd)
             print("lost the LED Matrix; waiting for it to come back", file=sys.stderr)
             fd = None
             while fd is None and not stop:
                 time.sleep(1)
-                fd = connect(args.port)
+                fd = connect(transport, args.port, retrying=True)
             continue
         time.sleep(max(0.0, start + t + 1 / FPS - time.monotonic()))
     if fd is not None:
-        send(fd, canvas())
+        send(fd, canvas(), transport)
 
 
 if __name__ == "__main__":
