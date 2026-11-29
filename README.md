@@ -125,6 +125,20 @@ Chromium-based browser (Firefox asks for a site permission add-on before it allo
 python3 -m http.server -d web 8000    # then open http://localhost:8000
 ```
 
+## Animations from Python
+
+`examples/animate.py` plays slow greyscale animations over the serial port: a tree in the
+wind, a bubbling potion. Every 60 seconds it fades to another one picked at random. It needs
+only Python 3 (standard library) and access to the serial port (see "Without root on Linux"):
+
+```sh
+python3 examples/animate.py                     # finds the module by its USB id
+python3 examples/animate.py --every 20          # switch every 20 s
+python3 examples/animate.py --port /dev/ttyACM1
+```
+
+Ctrl-C blanks the panel and exits.
+
 ## Building
 
 ```sh
@@ -139,6 +153,7 @@ Tests run on the build machine, no hardware needed:
 ```sh
 cargo test                     # command core, codecs, panel writes, USB descriptors and transports
 node web/ledmatrix.test.mjs    # the page's encoder against web/vectors.json
+python3 -m unittest discover -s examples   # the animation script's encoder and serial output
 ```
 
 `cargo test` drives the whole USB device (enumeration, descriptors, commands on each
@@ -179,6 +194,7 @@ linker map ends below that block, and it only reads it.
 | `usb/` | the composite USB device: the CDC, MIDI and HID classes and the loop that feeds each into the core |
 | `ledmatrix/` | the firmware binary: board setup, the LED driver, the main loop |
 | `web/` | the Web MIDI page, its encoder and the shared test vectors |
+| `examples/` | the animation script and its tests |
 
 ## Licence
 

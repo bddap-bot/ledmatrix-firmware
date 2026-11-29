@@ -1,0 +1,344 @@
+#!/usr/bin/env python3
+"""Slow greyscale animations for the LED Matrix, sent over its serial port."""
+
+import argparse
+import glob
+import math
+import os
+import random
+import select
+import signal
+import sys
+import time
+import tty
+from pathlib import Path
+
+WIDTH, HEIGHT = 9, 34
+BITS = 5
+MAX_CODE = (1 << BITS) - 1
+GET_VERSION = 0x04
+DRAW = 0x05
+VERSION_REPLY = b"LM\x06\x00\x04"
+USB_ID = ("32ac", "0020")
+FPS = 30
+FADE = 4.0
+
+
+def pack(codes):
+    out = bytearray((WIDTH * HEIGHT * BITS + 7) // 8)
+    for i, code in enumerate(codes):
+        for b in range(BITS):
+            if (code >> (BITS - 1 - b)) & 1:
+                bit = i * BITS + b
+                out[bit >> 3] |= 0x80 >> (bit & 7)
+    return bytes(out)
+
+
+def draw_command(codes):
+    return bytes([DRAW]) + pack(codes)
+
+
+def serial_frame(message):
+    return b"LM" + len(message).to_bytes(2, "little") + message
+
+
+def to_codes(lightness):
+    return [round(min(max(v, 0.0), 1.0) * MAX_CODE) for v in lightness]
+
+
+def smoothstep(a, b, x):
+    x = min(max((x - a) / (b - a), 0.0), 1.0)
+    return x * x * (3 - 2 * x)
+
+
+def coverage(distance, soft=0.6):
+    return min(max(0.5 - distance / (2 * soft), 0.0), 1.0)
+
+
+def segment_distance(px, py, ax, ay, bx, by):
+    dx, dy = bx - ax, by - ay
+    h = min(max(((px - ax) * dx + (py - ay) * dy) / (dx * dx + dy * dy), 0.0), 1.0)
+    return math.hypot(px - ax - dx * h, py - ay - dy * h)
+
+
+def hash01(*keys):
+    return random.Random(repr(keys)).random()
+
+
+def canvas():
+    return [0.0] * (WIDTH * HEIGHT)
+
+
+def paint(img, shade):
+    """`shade(x, y)` returns (lightness, coverage) at a pixel centre; layers paint in order."""
+    for y in range(HEIGHT):
+        for x in range(WIDTH):
+            value, alpha = shade(x, y)
+            if alpha > 0:
+                i = x + WIDTH * y
+                img[i] += (value - img[i]) * alpha
+
+
+def wind(t):
+    return (
+        0.55
+        + 0.30 * math.sin(t * 2 * math.pi / 13.0)
+        + 0.15 * math.sin(t * 2 * math.pi / 7.3 + 1.1)
+        + 0.10 * math.sin(t * 2 * math.pi / 4.1 + 2.3)
+    )
+
+
+TREE_BASE = (4.0, 33.6)
+TREE_HEIGHT = 15.0
+CLUMPS = [
+    (4.2, 4.0, 2.0),
+    (2.2, 7.2, 2.1),
+    (6.0, 7.0, 2.1),
+    (4.1, 9.8, 2.2),
+    (1.2, 11.4, 1.9),
+    (7.1, 11.6, 1.9),
+    (2.8, 14.6, 2.1),
+    (5.6, 15.0, 2.1),
+]
+BRANCHES = [(0.55, 1.6, 11.6), (0.62, 6.6, 12.0), (0.75, 3.0, 14.0)]
+
+
+def tree(t):
+    img = canvas()
+    bend = 2.0 * (wind(t) - 0.3)
+    bx, by = TREE_BASE
+
+    def trunk_point(s):
+        return bx + bend * s * s, by - TREE_HEIGHT * s
+
+    def sway(y):
+        lift = min(max((by - y) / TREE_HEIGHT, 0.0), 1.2)
+        return bend * lift * lift - 0.3
+
+    paint(img, lambda x, y: (0.16, coverage(32.5 - y)))
+
+    limbs = [(trunk_point(k / 8), trunk_point((k + 1) / 8), 1.15 - 0.6 * k / 8) for k in range(8)]
+    for s, tx, ty in BRANCHES:
+        limbs.append((trunk_point(s), (tx + sway(ty), ty), 0.45))
+
+    def wood(x, y):
+        d = min(segment_distance(x, y, *a, *b) - w for a, b, w in limbs)
+        return 0.34, coverage(d)
+
+    paint(img, wood)
+
+    for k, (cx, cy, r) in enumerate(CLUMPS):
+        flutter = 0.25 * math.sin(t * 2 * math.pi / (2.7 + 0.41 * k) + 1.7 * k)
+        cx += sway(cy) + flutter
+
+        def clump(x, y, cx=cx, cy=cy, r=r, k=k):
+            nx, ny = (x - cx) / r, (y - cy) / r
+            rustle = 0.06 * math.sin(1.1 * x + 1.7 * y + k + t * 2 * math.pi / 3.3)
+            light = max(0.0, 1.0 - math.hypot(nx + 0.3, ny + 0.45) / 1.8)
+            return 0.40 + 0.5 * light + rustle, coverage(math.hypot(x - cx, y - cy) - r)
+
+        paint(img, clump)
+
+    for k in range(int(t / 6.0) - 2, int(t / 6.0) + 1):
+        born = k * 6.0 + 4.0 * hash01("leaf", k)
+        age = t - born
+        if not 0 <= age < 9 or hash01("skip", k) < 0.35:
+            continue
+        start_x = 1.5 + 5.0 * hash01("x", k)
+        start_y = 7.0 + 8.0 * hash01("y", k)
+        lx = start_x + 1.3 * age + 0.5 * math.sin(age * 1.4)
+        ly = start_y + 1.6 * age - 0.06 * age * age + 0.4 * math.sin(age * 2.1)
+        fade = smoothstep(0, 1.2, age) * (1 - smoothstep(7, 9, age))
+        paint(img, lambda x, y: (0.85, fade * coverage(math.hypot(x - lx, y - ly) - 0.45)))
+    return img
+
+
+BULB = (4.0, 28.0, 4.4)
+NECK = (2.75, 5.25, 19.0)
+LIQUID_TOP = 25.0
+
+
+def flask_distance(x, y):
+    cx, cy, r = BULB
+    left, right, top = NECK
+    bulb = math.hypot(x - cx, y - cy) - r
+    neck = max(left - x, x - right, top - y, y - cy)
+    return min(bulb, neck)
+
+
+def potion(t):
+    img = canvas()
+    cx, cy, _ = BULB
+    top = NECK[2]
+
+    tilt = 0.18 * math.sin(t * 2 * math.pi / 6.5)
+    swell = 0.25 * math.sin(t * 2 * math.pi / 9.0 + 0.7)
+
+    def level(x):
+        return LIQUID_TOP + swell + tilt * (x - cx)
+
+    def liquid(x, y):
+        inside = flask_distance(x, y) + 0.55
+        depth = y - level(x)
+        glow = 0.36 + 0.06 * math.sin(0.7 * y - t * 2 * math.pi / 5.0) + 0.22 * smoothstep(1.4, 0.2, depth)
+        return glow, coverage(max(inside, -depth))
+
+    paint(img, liquid)
+
+    for k in range(int(t / 0.9) - 8, int(t / 0.9) + 1):
+        born = k * 0.9 + 0.6 * hash01("bubble", k)
+        speed = 1.2 + 0.9 * hash01("speed", k)
+        start_x = cx + 2.6 * (hash01("x", k) - 0.5) * 2
+        start_y = cy + 2.8
+        age = t - born
+        by = start_y - speed * age
+        surface = level(start_x)
+        if age < 0 or by < surface - 0.6:
+            continue
+        bx = start_x + 0.35 * math.sin(age * 2.2 + 6 * hash01("phase", k)) - (start_x - cx) * 0.12 * age
+        radius = 0.42 + 0.14 * min(age, 3)
+        alpha = smoothstep(0, 0.6, age) * smoothstep(surface - 0.6, surface + 0.5, by)
+        paint(img, lambda x, y: (1.0, alpha * coverage(math.hypot(x - bx, y - by) - radius)))
+
+    def glass(x, y):
+        return 0.30, coverage(abs(flask_distance(x, y)) - 0.32)
+
+    paint(img, glass)
+
+    def lip(x, y):
+        return 0.5, coverage(max(abs(x - cx) - 1.9, abs(y - top) - 0.5))
+
+    paint(img, lip)
+
+    for k in range(int(t / 2.3) - 6, int(t / 2.3) + 1):
+        born = k * 2.3 + 1.0 * hash01("float", k)
+        age = t - born
+        life = 6.0 + 4.0 * hash01("life", k)
+        if not 0 <= age < life:
+            continue
+        fy = top - 0.6 - 1.7 * age
+        fx = cx + 0.8 * math.sin(age * 0.9 + 6 * hash01("sway", k)) + 0.3 * age * (hash01("lean", k) - 0.5)
+        radius = 0.55 + 0.05 * age
+        pop = 1 - smoothstep(life - 0.8, life, age)
+        alpha = smoothstep(0, 1.0, age) * pop
+        paint(img, lambda x, y: (0.8, alpha * coverage(math.hypot(x - fx, y - fy) - radius)))
+    return img
+
+
+ANIMATIONS = {"tree": tree, "potion": potion}
+
+
+def show(every, rng):
+    names = sorted(ANIMATIONS)
+    current, previous, switched = rng.choice(names), None, 0.0
+
+    def at(t):
+        nonlocal current, previous, switched
+        if t - switched >= every:
+            previous, current = current, rng.choice([n for n in names if n != current] or names)
+            switched = t
+        img = ANIMATIONS[current](t)
+        mix = smoothstep(0, min(FADE, every / 2), t - switched)
+        if previous is not None and mix < 1:
+            old = ANIMATIONS[previous](t)
+            img = [a + (b - a) * mix for a, b in zip(old, img)]
+        return img
+
+    return at
+
+
+def find_ports():
+    ports = []
+    for path in sorted(glob.glob("/sys/class/tty/ttyACM*")):
+        usb = Path(os.path.realpath(os.path.join(path, "device", "..")))
+        try:
+            ids = tuple((usb / f).read_text().strip() for f in ("idVendor", "idProduct"))
+        except OSError:
+            continue
+        if ids == USB_ID:
+            ports.append("/dev/" + os.path.basename(path))
+    return ports
+
+
+def open_port(path):
+    fd = os.open(path, os.O_RDWR | os.O_NOCTTY)
+    tty.setraw(fd)
+    return fd
+
+
+def speaks_this_firmware(fd, timeout=1.0):
+    """The stock firmware has the same USB id but ignores this framing, so it never answers."""
+    os.write(fd, serial_frame(bytes([GET_VERSION])))
+    deadline = time.monotonic() + timeout
+    reply = b""
+    while True:
+        at = reply.find(VERSION_REPLY)
+        if at >= 0 and len(reply) >= at + len(VERSION_REPLY) + 5:
+            return reply[at + len(VERSION_REPLY) + 4] == BITS
+        left = deadline - time.monotonic()
+        if left <= 0 or not select.select([fd], [], [], left)[0]:
+            return False
+        reply += os.read(fd, 256)
+
+
+def connect(port):
+    for path in [port] if port else find_ports():
+        try:
+            fd = open_port(path)
+        except PermissionError:
+            sys.exit(f"cannot open {path}: add yourself to the group that owns it (ls -l {path})")
+        except OSError:
+            continue
+        try:
+            if speaks_this_firmware(fd):
+                return fd
+        except OSError:
+            pass
+        os.close(fd)
+    return None
+
+
+def send(fd, lightness):
+    data = serial_frame(draw_command(to_codes(lightness)))
+    while data:
+        data = data[os.write(fd, data):]
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Play slow greyscale animations on the LED Matrix.")
+    parser.add_argument("--every", type=float, default=60.0, metavar="SECONDS",
+                        help="switch to another random animation this often (default 60)")
+    parser.add_argument("--port", help="serial device (default: the first LED Matrix running this firmware)")
+    args = parser.parse_args()
+    if args.every <= 0:
+        parser.error("--every must be positive")
+
+    fd = connect(args.port)
+    if fd is None:
+        sys.exit(f"no answer from {args.port or 'any LED Matrix (USB 32ac:0020)'}: is this firmware on it?")
+
+    stop = []
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        signal.signal(sig, lambda *_: stop.append(sig))
+
+    at = show(args.every, random.Random())
+    start = time.monotonic()
+    while not stop:
+        t = time.monotonic() - start
+        try:
+            send(fd, at(t))
+        except OSError:
+            os.close(fd)
+            print("lost the LED Matrix; waiting for it to come back", file=sys.stderr)
+            fd = None
+            while fd is None and not stop:
+                time.sleep(1)
+                fd = connect(args.port)
+            continue
+        time.sleep(max(0.0, start + t + 1 / FPS - time.monotonic()))
+    if fd is not None:
+        send(fd, canvas())
+
+
+if __name__ == "__main__":
+    main()

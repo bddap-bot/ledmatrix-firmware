@@ -1,10 +1,11 @@
-//! Byte-exact examples of every command and reply and its SysEx, in `web/vectors.json`, so
-//! the browser page's encoder is checked against the same bytes. `UPDATE_VECTORS=1`
+//! Byte-exact examples of every command and reply, as SysEx and as serial frames, in
+//! `web/vectors.json`, so the browser page's and the Python example's encoders are checked
+//! against the same bytes. `UPDATE_VECTORS=1`
 //! rewrites the file after an intended format change.
 
 use ledmatrix_protocol::command::{Command, Error, ErrorCode, Reply};
 use ledmatrix_protocol::frame::{Frame, LEVELS, PIXELS};
-use ledmatrix_protocol::{midi, VERSION};
+use ledmatrix_protocol::{midi, serial, VERSION};
 use serde_json::{json, Value};
 
 fn hex(b: &[u8]) -> String {
@@ -15,6 +16,7 @@ fn transports(message: &[u8]) -> Value {
     json!({
         "message": hex(message),
         "sysex": hex(&midi::encode_sysex::<512>(message)),
+        "serial": hex(&serial::encode::<512>(message)),
     })
 }
 
