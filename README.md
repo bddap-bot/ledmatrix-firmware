@@ -36,7 +36,7 @@ size.
 | `02` | bootloader reset (serial only) | none | none: the module reboots into the UF2 bootloader |
 | `03` | get brightness | none | `03 <brightness>` |
 | `04` | get version | none | `04 <major> <minor> <patch> <pre-release 0/1> <bits per pixel>` |
-| `05` | draw | 192 bytes: the frame, packed | none |
+| `05` | draw | 306 bytes: one per pixel | none |
 | | error | | `7F <code> <opcode>`: 1 unknown opcode, 2 too short, 3 not allowed on this transport |
 
 Brightness sets the driver's global current, so it costs one register write and leaves all
@@ -47,21 +47,20 @@ them, and MIDI and HID hold one at a time, so read each reply before asking agai
 
 ### The frame
 
-Pixel `i = x + 9·y` (x = 0–8 across, y = 0–33 down, the same orientation as the stock
-firmware's draw commands) is a 5-bit code. The 306 codes are one big-endian bit stream:
-pixel `i` takes bits `5i … 5i+4` counted from the top bit of the first byte; the last 6 bits
-are zero. That is 192 bytes.
+The draw's 306 bytes are the pixels in order: byte `i` is pixel `x + 9·y` (x = 0–8 across,
+y = 0–33 down, the same orientation as the stock firmware's draw commands). A byte `c` is a
+CIE 1976 lightness, `L* = 100 · c / 255`, so equal steps in code look like equal steps in
+brightness, and an 8-bit lightness image, row by row, is the argument as it is. 8-bit sRGB
+greys are close to this scale but not equal; `codeFromSrgb` in `web/ledmatrix.js` converts
+an sRGB value to a code. The version reply's last byte is the bits per pixel: 8.
 
-Code `c` means CIE 1976 lightness `L* = 100 · c / 31`. The firmware turns it into the
-driver's 8-bit PWM duty through relative luminance (`PWM` in `protocol/src/frame.rs`).
-
-Why 5 bits: the driver's PWM is linear and 8 bits deep, and a single PWM step at the dark
-end is already 3.5 L*. With 32 evenly spaced lightness steps every code still lands on its
-own duty value (0, 1, 2, 3, 4, 5, 7, 9, … 196, 215, 234, 255). With 64 the darkest codes
-start sharing duty values (59 distinct values for 64 codes), and with 256 a third of the
-codes are duplicates (174 distinct). The depth is `BITS` in `protocol/src/frame.rs`, mirrored
-in `web/ledmatrix.js` and checked against it by the tests; the version reply reports it.
-Lowering it works as is; raising it fails the test that every code has its own duty value.
+The firmware turns a code into the driver's PWM duty through relative luminance, rounded to
+the nearest duty (`PWM` in `protocol/src/frame.rs`). The panel's driver has linear, 8-bit
+PWM, so one PWM step at the dark end is already 3.5 L*, the width of 9 codes, and the
+darkest codes share duties. Codes 0–4 are off, codes 5–13 all show duty 1, and from code
+137 up every code has a duty of its own; the 256 codes land on 174 distinct duties. The
+firmware does not dither, so two codes that share a duty look the same. A frame with no
+code above 4 counts as black and shuts the driver down.
 
 ## Transports
 
@@ -83,6 +82,7 @@ bootloader button. Everything else they send is ignored.
 ```sh
 stty -F /dev/ttyACM0 raw -echo
 printf 'LM\x02\x00\x01\x80' > /dev/ttyACM0    # brightness 128
+python3 -c 'import sys; sys.stdout.buffer.write(b"LM\x33\x01\x05" + bytes(y * 255 // 33 for y in range(34) for x in range(9)))' > /dev/ttyACM0   # a gradient
 printf 'LM\x01\x00\x02' > /dev/ttyACM0        # reboot into the bootloader
 ```
 
@@ -92,19 +92,37 @@ Both directions: one message per SysEx, `F0 7D <message packed into 7-bit bytes>
 is the manufacturer ID MIDI sets aside for non-commercial use. Packing: each group of up to
 7 message bytes becomes a byte holding their top bits (bit `j` is the top bit of the group's
 byte `j`) followed by the group's bytes with the top bit cleared, so `n` bytes take
-`n + ⌈n/7⌉`; a draw is a 224-byte SysEx. Everything else, including other manufacturers'
+`n + ⌈n/7⌉`; a draw is a 354-byte SysEx. Everything else, including other manufacturers'
 SysEx and malformed ones, is ignored.
 
-On USB that draw is 75 four-byte MIDI event packets: 300 bytes, five 64-byte bulk packets.
-At 30 frames a second that is 9 kB/s, a small fraction of what full-speed USB carries.
+On USB that draw is 118 four-byte MIDI event packets: 472 bytes, eight 64-byte bulk packets.
 
 ### HID (vendor usage page `0xFF4C`)
 
-One output report of 193 bytes and one input report of 64 bytes, without report IDs. The
+One output report of 307 bytes and one input report of 64 bytes, without report IDs. The
 output report holds one command, zero-padded; the input report holds one reply,
-zero-padded. A draw is one report, sent as three full interrupt packets and a 1-byte one.
+zero-padded. A draw is one report, sent as four full interrupt packets and a 51-byte one.
 With WebHID: `device.sendReport(0, report)`; replies arrive as `inputreport` events. With
 `/dev/hidraw*`: write a 0 byte (the report ID) followed by the report.
+
+### 60 frames a second
+
+What a draw costs on each transport:
+
+| Transport | Bytes a draw | USB packets a draw | At 60 draws a second |
+|---|---|---|---|
+| Serial | 311 (header and command) | 5 bulk | 18.7 kB/s |
+| MIDI | 472 (the 354-byte SysEx as event packets) | 8 bulk | 28.3 kB/s |
+| HID | 307 (one report) | 5 interrupt | 300 of the endpoint's 1000 packets a second |
+
+A full-speed bus moves up to nineteen 64-byte bulk packets a millisecond, so serial and
+MIDI use under 3 % of it. The HID endpoint is polled once a millisecond, so a draw
+takes 5 ms and HID tops out near 200 draws a second.
+
+Writing a changed frame to the LED driver is six I2C writes, 366 bytes with addresses,
+3,306 clock periods: at least 3.3 ms at the 1 MHz bus clock, a fifth of a 60 Hz frame. USB
+waits while it runs. The slowest path, a HID draw that arrives while the previous frame is
+still being written, is on the panel in about 12 ms: 5 ms of USB plus two 3.3 ms writes.
 
 ### Without root on Linux
 
@@ -139,10 +157,10 @@ python3 -m http.server -d web 8000    # then open http://localhost:8000
 
 ## Animations from Python
 
-`examples/animate.py` plays slow greyscale animations over the MIDI port: a tree in the
-wind, a bubbling potion, and the same tree as a dark silhouette in front of drifting clouds.
-Every 60 seconds it fades to another one picked at random. It needs
-only Python 3 (standard library) and access to the module's raw MIDI node, which an active
+`examples/animate.py` plays slow greyscale animations at 60 frames a second over the MIDI
+port: a tree in the wind, a bubbling potion, and the same tree as a dark silhouette in
+front of drifting clouds. Every 60 seconds it fades to another one picked at random. It
+needs only Python 3 (standard library) and access to the module's raw MIDI node, which an active
 local session has (see "Without root on Linux"). It only writes to that node, so it runs
 alongside a MIDI bridge or another program reading from the module. `--serial` uses the
 serial port instead, for hosts where only that is open to you:
@@ -194,7 +212,7 @@ breaks USB can still be replaced.
 3. If you used the DIP switch, set it back to OFF and reinsert the module, or it will start
    in the bootloader again.
 
-After flashing, `lsusb -v -d 32ac:0020` shows `bcdDevice 0.30` and five interfaces (CDC
+After flashing, `lsusb -v -d 32ac:0020` shows `bcdDevice 0.40` and five interfaces (CDC
 control and data, Audio Control, MIDI Streaming, HID); the panel stays dark until the first
 lit frame.
 

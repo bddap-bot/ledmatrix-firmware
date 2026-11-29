@@ -154,11 +154,11 @@ mod tests {
     extern crate std;
     use super::*;
     use crate::command::Command;
-    use crate::frame::{Frame, MAX_CODE, PIXELS};
+    use crate::frame::{Frame, PIXELS};
     use std::{vec, vec::Vec};
 
     fn draw() -> Vec<u8> {
-        let mut codes = [MAX_CODE; PIXELS];
+        let mut codes = [u8::MAX; PIXELS];
         codes[1] = 0;
         Command::Draw(Frame::from_codes(codes)).encode().to_vec()
     }
@@ -175,12 +175,12 @@ mod tests {
     #[test]
     fn every_byte_value_survives_packing() {
         let all: Vec<u8> = (0..=255).collect();
-        for n in [0, 1, 6, 7, 8, 14, 15, 193] {
+        for n in [0, 1, 6, 7, 8, 14, 15, 307] {
             let msg: Vec<u8> = all.iter().cycle().skip(120).take(n).copied().collect();
             let sysex = encode_sysex::<512>(&msg);
             assert_eq!(sysex.len(), sysex_len(n));
             assert!(sysex[1..sysex.len() - 1].iter().all(|&b| b < 0x80));
-            assert_eq!(decode_sysex::<256>(&sysex).unwrap().as_slice(), &msg[..]);
+            assert_eq!(decode_sysex::<512>(&sysex).unwrap().as_slice(), &msg[..]);
         }
     }
 

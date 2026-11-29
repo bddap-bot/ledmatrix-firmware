@@ -1,27 +1,19 @@
-//! The picture: 9 × 34 pixels, each a code on a perceptually uniform scale.
+//! The picture: 9 × 34 pixels, each one byte of perceptual lightness.
 
 pub const WIDTH: usize = 9;
 pub const HEIGHT: usize = 34;
 pub const PIXELS: usize = WIDTH * HEIGHT;
 
-/// Bits per pixel on the wire. Five is the most the panel can show as distinct steps on a
-/// lightness-uniform scale: see [`PWM`] and the README.
-pub const BITS: usize = 5;
-pub const LEVELS: usize = 1 << BITS;
-pub const MAX_CODE: u8 = (LEVELS - 1) as u8;
-pub const PACKED_BYTES: usize = (PIXELS * BITS).div_ceil(8);
-
 /// Driver PWM duty (0–255) for each code: code `c` has CIE 1976 lightness
-/// L* = 100 · c / MAX_CODE, converted to relative luminance and scaled to 255.
-/// With 5 bits every code maps to a different duty; at 6 bits the darkest codes start to
-/// collide, because one PWM step at the bottom of the range is already about 3.5 L*.
-pub const PWM: [u8; LEVELS] = curve();
+/// L* = 100 · c / 255, converted to relative luminance and rounded to the nearest duty.
+/// The driver's PWM is linear and 8 bits deep, so the dark codes share duties: see the README.
+pub const PWM: [u8; 256] = curve();
 
-const fn curve() -> [u8; LEVELS] {
-    let mut table = [0u8; LEVELS];
+const fn curve() -> [u8; 256] {
+    let mut table = [0u8; 256];
     let mut c = 0;
-    while c < LEVELS {
-        let l = 100.0 * c as f64 / MAX_CODE as f64;
+    while c < 256 {
+        let l = 100.0 * c as f64 / 255.0;
         let y = if l <= 8.0 {
             l / 903.3
         } else {
@@ -34,16 +26,14 @@ const fn curve() -> [u8; LEVELS] {
     table
 }
 
-/// Pixel `x + WIDTH * y` holds its code; codes never exceed [`MAX_CODE`].
+/// Pixel `x + WIDTH * y` holds its code.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Frame([u8; PIXELS]);
 
 impl Frame {
     pub const BLACK: Frame = Frame([0; PIXELS]);
 
-    /// Codes above [`MAX_CODE`] are clamped to it.
-    pub fn from_codes(mut codes: [u8; PIXELS]) -> Frame {
-        codes.iter_mut().for_each(|c| *c = (*c).min(MAX_CODE));
+    pub const fn from_codes(codes: [u8; PIXELS]) -> Frame {
         Frame(codes)
     }
 
@@ -55,35 +45,9 @@ impl Frame {
         self.0[x + WIDTH * y]
     }
 
+    /// Nothing would light: every code's duty is 0.
     pub fn is_black(&self) -> bool {
-        self.0.iter().all(|&c| c == 0)
-    }
-
-    /// Codes as one big-endian bit stream: pixel `i` occupies bits `BITS·i ..= BITS·i + BITS-1`
-    /// counted from the most significant bit of byte 0. Bits after the last pixel are zero.
-    pub fn pack(&self) -> [u8; PACKED_BYTES] {
-        let mut out = [0u8; PACKED_BYTES];
-        for (i, &code) in self.0.iter().enumerate() {
-            for b in 0..BITS {
-                if (code >> (BITS - 1 - b)) & 1 == 1 {
-                    let bit = i * BITS + b;
-                    out[bit / 8] |= 0x80 >> (bit % 8);
-                }
-            }
-        }
-        out
-    }
-
-    pub fn unpack(packed: &[u8; PACKED_BYTES]) -> Frame {
-        let mut codes = [0u8; PIXELS];
-        for (i, code) in codes.iter_mut().enumerate() {
-            for b in 0..BITS {
-                let bit = i * BITS + b;
-                let set = (packed[bit / 8] << (bit % 8)) & 0x80 != 0;
-                *code = (*code << 1) | set as u8;
-            }
-        }
-        Frame(codes)
+        self.0.iter().all(|&c| PWM[c as usize] == 0)
     }
 }
 
@@ -92,40 +56,29 @@ mod tests {
     use super::*;
 
     #[test]
-    fn curve_spans_the_range_and_every_code_is_distinct() {
+    fn curve_spans_the_range_and_never_falls() {
         assert_eq!(PWM[0], 0);
-        assert_eq!(PWM[LEVELS - 1], 255);
-        assert!(PWM.windows(2).all(|w| w[0] < w[1]), "{PWM:?}");
+        assert_eq!(PWM[255], 255);
+        assert_eq!(PWM[128], 47, "L* 50 is 18 % luminance");
+        assert!(PWM.windows(2).all(|w| w[0] <= w[1]), "{PWM:?}");
     }
 
     #[test]
-    fn pack_round_trips_every_code_at_every_position() {
+    fn the_readme_s_account_of_shared_duties_holds() {
+        let mut distinct = PWM.to_vec();
+        distinct.dedup();
+        assert_eq!(distinct.len(), 174);
+        assert_eq!(PWM.iter().position(|&d| d != 0), Some(5));
+        assert_eq!(PWM.iter().filter(|&&d| d == 1).count(), 9);
+        let last_shared = (1..256).filter(|&c| PWM[c] == PWM[c - 1]).max();
+        assert_eq!(last_shared, Some(136));
+    }
+
+    #[test]
+    fn codes_too_dark_for_one_pwm_step_count_as_black() {
+        assert!(Frame::from_codes([4; PIXELS]).is_black());
         let mut codes = [0u8; PIXELS];
-        for (i, c) in codes.iter_mut().enumerate() {
-            *c = ((i * 7 + i / 3) % LEVELS) as u8;
-        }
-        let frame = Frame::from_codes(codes);
-        assert_eq!(Frame::unpack(&frame.pack()), frame);
-    }
-
-    #[test]
-    fn pack_is_msb_first() {
-        let mut codes = [0u8; PIXELS];
-        codes[0] = MAX_CODE;
-        codes[1] = 1;
-        let packed = Frame::from_codes(codes).pack();
-        let bit = |i: usize| (packed[i / 8] >> (7 - i % 8)) & 1;
-        let bits: [u8; 2 * BITS] = core::array::from_fn(bit);
-        let mut want = [0u8; 2 * BITS];
-        want[..BITS].fill(1);
-        want[2 * BITS - 1] = 1;
-        assert_eq!(bits, want);
-        assert!((2 * BITS..PACKED_BYTES * 8).all(|i| bit(i) == 0));
-    }
-
-    #[test]
-    fn from_codes_clamps() {
-        let frame = Frame::from_codes([200; PIXELS]);
-        assert!(frame.codes().iter().all(|&c| c == MAX_CODE));
+        codes[PIXELS - 1] = 5;
+        assert!(!Frame::from_codes(codes).is_black());
     }
 }

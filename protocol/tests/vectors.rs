@@ -4,7 +4,7 @@
 //! rewrites the file after an intended format change.
 
 use ledmatrix_protocol::command::{Command, Error, ErrorCode, Reply};
-use ledmatrix_protocol::frame::{Frame, LEVELS, PIXELS};
+use ledmatrix_protocol::frame::{Frame, PIXELS};
 use ledmatrix_protocol::{midi, serial, VERSION};
 use serde_json::{json, Value};
 
@@ -21,7 +21,7 @@ fn transports(message: &[u8]) -> Value {
 }
 
 fn vectors() -> Value {
-    let codes: [u8; PIXELS] = std::array::from_fn(|i| (i % LEVELS) as u8);
+    let codes: [u8; PIXELS] = std::array::from_fn(|i| i as u8);
     let commands = [
         ("set_brightness", Command::SetBrightness(0xC8)),
         ("get_brightness", Command::GetBrightness),

@@ -130,11 +130,7 @@ mod tests {
     }
 
     fn draw() -> Vec<u8> {
-        let mut codes = [0u8; PIXELS];
-        codes
-            .iter_mut()
-            .enumerate()
-            .for_each(|(i, c)| *c = (i % 32) as u8);
+        let codes = core::array::from_fn::<u8, PIXELS, _>(|i| i as u8);
         Command::Draw(Frame::from_codes(codes)).encode().to_vec()
     }
 

@@ -15,29 +15,19 @@ from pathlib import Path
 from typing import Callable, NamedTuple
 
 WIDTH, HEIGHT = 9, 34
-BITS = 5
+BITS = 8
 MAX_CODE = (1 << BITS) - 1
 GET_VERSION = 0x04
 DRAW = 0x05
 VERSION_REPLY = b"LM\x06\x00\x04"
 USB_ID = ("32ac", "0020")
 SYSEX_START, MANUFACTURER, SYSEX_END = 0xF0, 0x7D, 0xF7
-FPS = 30
+FPS = 60
 FADE = 4.0
 
 
-def pack(codes):
-    out = bytearray((WIDTH * HEIGHT * BITS + 7) // 8)
-    for i, code in enumerate(codes):
-        for b in range(BITS):
-            if (code >> (BITS - 1 - b)) & 1:
-                bit = i * BITS + b
-                out[bit >> 3] |= 0x80 >> (bit & 7)
-    return bytes(out)
-
-
 def draw_command(codes):
-    return bytes([DRAW]) + pack(codes)
+    return bytes([DRAW, *codes])
 
 
 def serial_frame(message):
@@ -63,7 +53,10 @@ def smoothstep(a, b, x):
     return x * x * (3 - 2 * x)
 
 
-def coverage(distance, soft=0.6):
+SOFT = 0.6
+
+
+def coverage(distance, soft=SOFT):
     return min(max(0.5 - distance / (2 * soft), 0.0), 1.0)
 
 
@@ -151,11 +144,22 @@ def wood_distance(x, y, limbs):
     return min(segment_distance(x, y, *a, *b) - w for a, b, w in limbs)
 
 
+def wood_box(limbs, soft=SOFT):
+    reach = max(w for _, _, w in limbs) + soft
+    xs = [p[0] for a, b, _ in limbs for p in (a, b)]
+    ys = [p[1] for a, b, _ in limbs for p in (a, b)]
+    return min(xs) - reach, min(ys) - reach, max(xs) + reach, max(ys) + reach
+
+
+def ground(img, value):
+    paint(img, lambda x, y: (value, coverage(GROUND - y)), (0, GROUND - SOFT, WIDTH, HEIGHT))
+
+
 def tree(t):
     img = canvas()
     limbs, clumps = tree_shape(t)
-    paint(img, lambda x, y: (0.16, coverage(GROUND - y)))
-    paint(img, lambda x, y: (0.34, coverage(wood_distance(x, y, limbs))))
+    ground(img, 0.16)
+    paint(img, lambda x, y: (0.34, coverage(wood_distance(x, y, limbs))), wood_box(limbs))
 
     for k, (cx, cy, r) in enumerate(clumps):
         def clump(x, y, cx=cx, cy=cy, r=r, k=k):
@@ -164,7 +168,7 @@ def tree(t):
             light = max(0.0, 1.0 - math.hypot(nx + 0.3, ny + 0.45) / 1.8)
             return 0.40 + 0.5 * light + rustle, coverage(math.hypot(x - cx, y - cy) - r)
 
-        paint(img, clump)
+        paint(img, clump, (cx - r - SOFT, cy - r - SOFT, cx + r + SOFT, cy + r + SOFT))
 
     for k in range(int(t / 6.0) - 2, int(t / 6.0) + 1):
         born = k * 6.0 + 4.0 * hash01("leaf", k)
@@ -307,8 +311,8 @@ def sky(t):
 def silhouette(t):
     img = sky(t)
     limbs, clumps = tree_shape(t, SILHOUETTE_SCALE)
-    paint(img, lambda x, y: (0.0, coverage(GROUND - y)))
-    paint(img, lambda x, y: (0.0, coverage(wood_distance(x, y, limbs))))
+    ground(img, 0.0)
+    paint(img, lambda x, y: (0.0, coverage(wood_distance(x, y, limbs))), wood_box(limbs))
 
     for k, (cx, cy, r) in enumerate(clumps):
         def leaves(x, y, cx=cx, cy=cy, r=r, k=k):
@@ -464,7 +468,7 @@ def main():
                 time.sleep(1)
                 fd = connect(transport, args.port, retrying=True)
             continue
-        time.sleep(max(0.0, start + t + 1 / FPS - time.monotonic()))
+        time.sleep(max(0.0, start + (math.floor(t * FPS) + 1) / FPS - time.monotonic()))
     if fd is not None:
         send(fd, canvas(), transport)
 

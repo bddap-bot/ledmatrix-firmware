@@ -1,5 +1,5 @@
 use crate::command::{Command, Error, ErrorCode, Reply, Version};
-use crate::frame::{Frame, BITS};
+use crate::frame::Frame;
 
 /// The stock firmware's default: 20 %.
 pub const DEFAULT_BRIGHTNESS: u8 = 51;
@@ -95,14 +95,13 @@ pub const VERSION: Version = Version {
     minor: parse(env!("CARGO_PKG_VERSION_MINOR")),
     patch: parse(env!("CARGO_PKG_VERSION_PATCH")),
     pre_release: !env!("CARGO_PKG_VERSION_PRE").is_empty(),
-    bits_per_pixel: BITS as u8,
 };
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::command::opcode;
-    use crate::frame::{MAX_CODE, PIXELS};
+    use crate::frame::PIXELS;
     use Transport::*;
 
     #[test]
@@ -126,7 +125,7 @@ mod tests {
     fn draw_replaces_the_frame_and_replies_nothing() {
         let mut s = State::default();
         let mut codes = [0u8; PIXELS];
-        codes[10] = MAX_CODE;
+        codes[10] = u8::MAX;
         let frame = Frame::from_codes(codes);
         assert_eq!(
             s.respond(Serial, &Command::Draw(frame.clone()).encode()),
@@ -136,13 +135,12 @@ mod tests {
     }
 
     #[test]
-    fn version_reports_the_crate_version_and_bit_depth() {
+    fn version_reports_the_crate_version() {
         let mut s = State::default();
         let Outcome::Reply(Reply::Version(v)) = s.respond(Serial, &[opcode::GET_VERSION]) else {
             panic!()
         };
-        assert_eq!((v.major, v.minor, v.patch), (0, 3, 0));
-        assert_eq!(v.bits_per_pixel as usize, BITS);
+        assert_eq!((v.major, v.minor, v.patch), (0, 4, 0));
     }
 
     #[test]

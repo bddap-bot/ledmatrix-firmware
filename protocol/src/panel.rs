@@ -8,7 +8,17 @@
 
 use crate::frame::{HEIGHT, PWM, WIDTH};
 use crate::{Frame, State};
-use is31fl3741::devices::CALC_PIXEL;
+use embedded_hal_02::blocking::i2c::{Read, Write};
+use is31fl3741::addresses::{
+    CONFIG_LOCK_REGISTER, CONFIG_WRITE_ENABLE, CURRENT_REGISTER, PAGE_SELECT_REGISTER,
+};
+use is31fl3741::devices::{LedMatrix, CALC_PIXEL};
+
+/// The I2C clock: the driver's Fast-mode Plus maximum, so a frame write stalls USB the least.
+pub const I2C_HZ: u32 = 1_000_000;
+
+/// The driver's function-register page, which holds the global current register.
+const CONFIG_PAGE: u8 = 0x04;
 
 /// PWM registers of the driver's two pages, in the order a page write sends them.
 pub const PAGE_0: usize = 0xB4;
@@ -51,6 +61,24 @@ impl Plan<'_> {
     pub fn is_empty(&self) -> bool {
         self.frame.is_none() && self.current.is_none() && self.enable.is_none()
     }
+}
+
+/// Make the driver's register writes for `plan`. The shutdown pin is the caller's.
+pub fn apply<I2C, E>(matrix: &mut LedMatrix<I2C>, plan: &Plan) -> Result<(), E>
+where
+    I2C: Write<Error = E> + Read<Error = E>,
+{
+    if let Some(frame) = plan.frame {
+        matrix.device.fill_matrix(&registers(frame))?;
+    }
+    if let Some(current) = plan.current {
+        let address = matrix.device.address;
+        let i2c = &mut matrix.device.i2c;
+        i2c.write(address, &[CONFIG_LOCK_REGISTER, CONFIG_WRITE_ENABLE])?;
+        i2c.write(address, &[PAGE_SELECT_REGISTER, CONFIG_PAGE])?;
+        i2c.write(address, &[CURRENT_REGISTER, current])?;
+    }
+    Ok(())
 }
 
 impl Panel {
@@ -105,8 +133,98 @@ impl Default for Panel {
 
 #[cfg(test)]
 mod tests {
+    extern crate std;
     use super::*;
     use crate::frame::PIXELS;
+    use std::vec::Vec;
+
+    /// Every I2C write as (address, bytes).
+    #[derive(Default)]
+    struct Bus(Vec<(u8, Vec<u8>)>);
+
+    impl Write for Bus {
+        type Error = ();
+        fn write(&mut self, address: u8, bytes: &[u8]) -> Result<(), ()> {
+            self.0.push((address, bytes.to_vec()));
+            Ok(())
+        }
+    }
+
+    impl Read for Bus {
+        type Error = ();
+        fn read(&mut self, _: u8, _: &mut [u8]) -> Result<(), ()> {
+            Err(())
+        }
+    }
+
+    fn written(plan: &Plan) -> Vec<(u8, Vec<u8>)> {
+        let mut matrix = LedMatrix::new(Bus::default(), CALC_PIXEL);
+        apply(&mut matrix, plan).unwrap();
+        matrix.device.i2c.0
+    }
+
+    /// SCL periods a write takes: start, address and data bytes of 9 bits each, stop.
+    fn clocks(writes: &[(u8, Vec<u8>)]) -> usize {
+        writes.iter().map(|(_, b)| 1 + 9 * (1 + b.len()) + 1).sum()
+    }
+
+    fn gradient() -> Frame {
+        Frame::from_codes(core::array::from_fn(|i| (i * 255 / (PIXELS - 1)) as u8))
+    }
+
+    #[test]
+    fn a_frame_is_two_pwm_page_writes_of_its_registers() {
+        let frame = gradient();
+        let writes = written(&Plan {
+            enable: None,
+            frame: Some(&frame),
+            current: None,
+        });
+        let regs = registers(&frame);
+        let unlock = [CONFIG_LOCK_REGISTER, CONFIG_WRITE_ENABLE];
+        let page = |n: u8, data: &[u8]| {
+            let mut w = std::vec![0u8];
+            w.extend_from_slice(data);
+            [unlock.to_vec(), std::vec![PAGE_SELECT_REGISTER, n], w]
+        };
+        let want: Vec<Vec<u8>> = page(0, &regs[..PAGE_0])
+            .into_iter()
+            // The driver crate sends page 1 without its last register, which no pixel uses.
+            .chain(page(1, &regs[PAGE_0..REGISTERS - 1]))
+            .collect();
+        let got: Vec<Vec<u8>> = writes.iter().map(|w| w.1.clone()).collect();
+        assert_eq!(got, want);
+        assert!(writes.iter().all(|w| w.0 == 0x30));
+    }
+
+    #[test]
+    fn a_frame_write_is_3306_clock_periods() {
+        let frame = gradient();
+        let n = clocks(&written(&Plan {
+            enable: None,
+            frame: Some(&frame),
+            current: None,
+        }));
+        assert_eq!(n, 3_306);
+    }
+
+    #[test]
+    fn brightness_is_three_register_writes_on_the_config_page() {
+        let writes = written(&Plan {
+            enable: None,
+            frame: None,
+            current: Some(u8::MAX),
+        });
+        let got: Vec<Vec<u8>> = writes.into_iter().map(|w| w.1).collect();
+        assert_eq!(
+            got,
+            [
+                std::vec![CONFIG_LOCK_REGISTER, CONFIG_WRITE_ENABLE],
+                std::vec![PAGE_SELECT_REGISTER, CONFIG_PAGE],
+                std::vec![CURRENT_REGISTER, u8::MAX],
+            ]
+        );
+    }
 
     fn lit(code: u8) -> Frame {
         let mut c = [0u8; PIXELS];
@@ -136,7 +254,7 @@ mod tests {
     #[test]
     fn a_lit_frame_is_written_then_left_alone() {
         let mut p = Panel::new();
-        let s = state(lit(4), 51);
+        let s = state(lit(40), 51);
         assert_eq!(
             p.plan(&s, false),
             Plan {
@@ -155,8 +273,8 @@ mod tests {
     #[test]
     fn a_new_frame_is_one_frame_write_and_brightness_one_register_write() {
         let mut p = Panel::new();
-        p.plan(&state(lit(4), 51), false);
-        let s = state(lit(5), 51);
+        p.plan(&state(lit(40), 51), false);
+        let s = state(lit(50), 51);
         assert_eq!(
             p.plan(&s, false),
             Plan {
@@ -165,7 +283,7 @@ mod tests {
                 enable: None
             }
         );
-        let s = state(lit(5), 80);
+        let s = state(lit(50), 80);
         assert_eq!(
             p.plan(&s, false),
             Plan {
@@ -179,7 +297,7 @@ mod tests {
     #[test]
     fn black_frame_sleeps_and_waking_writes_only_what_changed() {
         let mut p = Panel::new();
-        let s = state(lit(4), 51);
+        let s = state(lit(40), 51);
         p.plan(&s, false);
         assert_eq!(p.plan(&state(Frame::BLACK, 51), false).enable, Some(false));
         let wake = Plan {
@@ -189,7 +307,7 @@ mod tests {
         };
         assert_eq!(p.plan(&s, false), wake, "the driver still holds the frame");
         p.plan(&state(Frame::BLACK, 51), false);
-        let t = state(lit(9), 51);
+        let t = state(lit(90), 51);
         assert_eq!(
             p.plan(&t, false),
             Plan {
@@ -202,9 +320,9 @@ mod tests {
     #[test]
     fn brightness_zero_and_host_sleep_shut_down_too() {
         let mut p = Panel::new();
-        let s = state(lit(4), 51);
+        let s = state(lit(40), 51);
         p.plan(&s, false);
-        assert_eq!(p.plan(&state(lit(4), 0), false).enable, Some(false));
+        assert_eq!(p.plan(&state(lit(40), 0), false).enable, Some(false));
         assert_eq!(p.plan(&s, false).enable, Some(true));
         assert_eq!(p.plan(&s, true).enable, Some(false));
         assert!(
@@ -219,7 +337,7 @@ mod tests {
         let mut seen = [false; REGISTERS];
         for i in 0..PIXELS {
             let mut c = [0u8; PIXELS];
-            c[i] = crate::frame::MAX_CODE;
+            c[i] = u8::MAX;
             let regs = registers(&Frame::from_codes(c));
             let lit: [usize; 1] =
                 core::array::from_fn(|_| regs.iter().position(|&v| v == 255).unwrap());
@@ -232,7 +350,7 @@ mod tests {
     #[test]
     fn invalidate_forces_a_rewrite() {
         let mut p = Panel::new();
-        let s = state(lit(4), 51);
+        let s = state(lit(40), 51);
         p.plan(&s, false);
         p.invalidate();
         assert_eq!(

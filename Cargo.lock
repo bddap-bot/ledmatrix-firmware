@@ -274,12 +274,11 @@ checksum = "3bd1574e617a9a6c1f8f8181bd7e841e1f20e4277607ef28945765188d6284d4"
 
 [[package]]
 name = "ledmatrix"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "cortex-m",
  "cortex-m-rt",
  "crc",
- "embedded-hal 0.2.7",
  "embedded-hal 1.0.0",
  "fugit",
  "is31fl3741",
@@ -293,15 +292,16 @@ dependencies = [
 
 [[package]]
 name = "ledmatrix-protocol"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
+ "embedded-hal 0.2.7",
  "is31fl3741",
  "serde_json",
 ]
 
 [[package]]
 name = "ledmatrix-usb"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "hidreport",
  "ledmatrix-protocol",

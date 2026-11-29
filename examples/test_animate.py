@@ -10,6 +10,7 @@ from pathlib import Path
 
 import animate
 
+MAX_CODES_A_FRAME = 12
 VECTORS = json.loads((Path(__file__).parent.parent / "web" / "vectors.json").read_text())
 
 
@@ -17,18 +18,9 @@ def every_animation(frames):
     return [draw(i / animate.FPS) for draw in animate.ANIMATIONS.values() for i in range(frames)]
 
 
-def unpack(packed):
-    bits = int.from_bytes(packed, "big")
-    total = len(packed) * 8
-    return [
-        (bits >> (total - (i + 1) * animate.BITS)) & animate.MAX_CODE
-        for i in range(animate.WIDTH * animate.HEIGHT)
-    ]
-
-
 def read_frames(fd, count):
     stream = b""
-    size = 4 + 1 + len(animate.pack([0]))
+    size = 4 + 1 + animate.WIDTH * animate.HEIGHT
     while len(stream) < count * size:
         stream += os.read(fd, 65536)
     return [stream[k * size : (k + 1) * size] for k in range(count)]
@@ -80,7 +72,7 @@ class Encoding(unittest.TestCase):
         message = animate.draw_command(codes)
         self.assertEqual(message.hex(), VECTORS["commands"]["draw"]["message"])
         self.assertEqual(animate.serial_frame(message).hex(), VECTORS["commands"]["draw"]["serial"])
-        self.assertEqual(unpack(message[1:]), codes)
+        self.assertEqual(list(message[1:]), codes)
 
     def test_every_command_matches_the_firmware_vectors_on_both_transports(self):
         for name, vector in VECTORS["commands"].items():
@@ -108,7 +100,7 @@ class Playback(unittest.TestCase):
         for frame, img in zip(received, rendered):
             self.assertEqual(frame[:4], b"LM" + size.to_bytes(2, "little"))
             self.assertEqual(frame[4], animate.DRAW)
-            self.assertEqual(unpack(frame[5:]), animate.to_codes(img))
+            self.assertEqual(list(frame[5:]), animate.to_codes(img))
 
     def test_connects_only_to_a_port_that_answers_as_this_firmware(self):
         version = bytes.fromhex(VECTORS["replies"]["version"]["serial"])
@@ -146,7 +138,7 @@ class Playback(unittest.TestCase):
         for sysex, img in zip(received, rendered):
             message = unpack_sysex(sysex)
             self.assertEqual(message[0], animate.DRAW)
-            self.assertEqual(unpack(message[1:]), animate.to_codes(img))
+            self.assertEqual(list(message[1:]), animate.to_codes(img))
 
     def test_midi_is_the_default_and_serial_takes_a_flag(self):
         self.assertIs(animate.options([]).transport, animate.MIDI)
@@ -184,7 +176,7 @@ class Playback(unittest.TestCase):
                 for i in range(start + 1, start + 20 * animate.FPS):
                     codes = animate.to_codes(at(i / animate.FPS))
                     step = max(abs(a - b) for a, b in zip(codes, previous))
-                    self.assertLessEqual(step, 3, f"{name}: a pixel jumps {step} codes at frame {i}")
+                    self.assertLessEqual(step, MAX_CODES_A_FRAME, f"{name}: a pixel jumps {step} codes at frame {i}")
                     previous = codes
 
     def test_no_frame_jumps_while_the_tree_sways_fastest(self):
@@ -199,7 +191,7 @@ class Playback(unittest.TestCase):
             for t in fastest:
                 before, after = animate.to_codes(draw(t)), animate.to_codes(draw(t + dt))
                 step = max(abs(a - b) for a, b in zip(before, after))
-                self.assertLessEqual(step, 3, f"{name}: a pixel jumps {step} codes at t={t:.2f}")
+                self.assertLessEqual(step, MAX_CODES_A_FRAME, f"{name}: a pixel jumps {step} codes at t={t:.2f}")
 
     def test_only_plays_the_named_animations(self):
         self.assertEqual(animate.options(["--only", "silhouette"]).only, "silhouette")

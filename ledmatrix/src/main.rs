@@ -6,14 +6,10 @@
 mod serialnum;
 
 use embedded_hal::digital::{InputPin, OutputPin};
-use embedded_hal_02::blocking::i2c::{Read, Write};
 use fugit::RateExtU32;
-use is31fl3741::addresses::{
-    CONFIG_LOCK_REGISTER, CONFIG_WRITE_ENABLE, CURRENT_REGISTER, PAGE_SELECT_REGISTER,
-};
 use is31fl3741::devices::{LedMatrix, CALC_PIXEL};
 use is31fl3741::SwSetting;
-use ledmatrix_protocol::panel::{registers, Panel, Plan};
+use ledmatrix_protocol::panel::{apply, Panel, I2C_HZ};
 use ledmatrix_protocol::State;
 use ledmatrix_usb::Module;
 use rp2040_hal::clocks::{init_clocks_and_plls, Clock};
@@ -26,9 +22,6 @@ use usb_device::class_prelude::UsbBusAllocator;
 pub static BOOT2_FIRMWARE: [u8; 256] = rp2040_boot2::BOOT_LOADER_W25Q080;
 
 const XOSC_HZ: u32 = 12_000_000;
-
-/// The driver's function-register page, which holds the global current register.
-const CONFIG_PAGE: u8 = 0x04;
 
 /// Per-LED current scaling, out of 255. The stock firmware's default build: about 160 mA
 /// with every LED at full brightness.
@@ -80,7 +73,7 @@ fn main() -> ! {
         pac.I2C1,
         pins.gpio26.reconfigure::<gpio::FunctionI2C, gpio::PullUp>(),
         pins.gpio27.reconfigure::<gpio::FunctionI2C, gpio::PullUp>(),
-        1000.kHz(),
+        I2C_HZ.Hz(),
         &mut pac.RESETS,
         &clocks.peripheral_clock,
     );
@@ -116,21 +109,4 @@ fn main() -> ! {
             panel.invalidate();
         }
     }
-}
-
-fn apply<I2C, E>(matrix: &mut LedMatrix<I2C>, plan: &Plan) -> Result<(), E>
-where
-    I2C: Write<Error = E> + Read<Error = E>,
-{
-    if let Some(frame) = plan.frame {
-        matrix.device.fill_matrix(&registers(frame))?;
-    }
-    if let Some(current) = plan.current {
-        let address = matrix.device.address;
-        let i2c = &mut matrix.device.i2c;
-        i2c.write(address, &[CONFIG_LOCK_REGISTER, CONFIG_WRITE_ENABLE])?;
-        i2c.write(address, &[PAGE_SELECT_REGISTER, CONFIG_PAGE])?;
-        i2c.write(address, &[CURRENT_REGISTER, current])?;
-    }
-    Ok(())
 }

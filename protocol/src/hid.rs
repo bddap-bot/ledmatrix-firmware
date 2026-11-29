@@ -13,7 +13,7 @@ pub const OUTPUT_LEN: usize = MAX_COMMAND;
 pub const INPUT_LEN: usize = PACKET;
 pub const USAGE_PAGE: u16 = 0xFF4C;
 
-const _: () = assert!(MAX_REPLY <= INPUT_LEN && OUTPUT_LEN < 256);
+const _: () = assert!(MAX_REPLY <= INPUT_LEN && INPUT_LEN < 256 && OUTPUT_LEN < 1 << 16);
 
 #[rustfmt::skip]
 pub const REPORT_DESCRIPTOR: [u8; 28] = [
@@ -23,7 +23,7 @@ pub const REPORT_DESCRIPTOR: [u8; 28] = [
     0x15, 0x00,                     //   Logical Minimum (0)
     0x26, 0xFF, 0x00,               //   Logical Maximum (255)
     0x75, 0x08,                     //   Report Size (8)
-    0x96, OUTPUT_LEN as u8, 0x00,   //   Report Count
+    0x96, OUTPUT_LEN as u8, (OUTPUT_LEN >> 8) as u8, //   Report Count
     0x09, 0x02,                     //   Usage (2)
     0x91, 0x02,                     //   Output (Data, Variable, Absolute)
     0x95, INPUT_LEN as u8,          //   Report Count
@@ -96,7 +96,7 @@ mod tests {
     }
 
     fn draw() -> Vec<u8> {
-        let codes = core::array::from_fn::<u8, PIXELS, _>(|i| (i % 31) as u8);
+        let codes = core::array::from_fn::<u8, PIXELS, _>(|i| (i * 3) as u8);
         Command::Draw(Frame::from_codes(codes)).encode().to_vec()
     }
 

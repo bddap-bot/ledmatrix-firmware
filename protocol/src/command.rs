@@ -4,7 +4,7 @@
 //! are ignored, so a transport may pad (HID reports have fixed sizes). A reply starts with the
 //! opcode it answers, or [`opcode::ERROR`].
 
-use crate::frame::{Frame, PACKED_BYTES};
+use crate::frame::{Frame, PIXELS};
 use crate::Bytes;
 
 pub mod opcode {
@@ -18,7 +18,7 @@ pub mod opcode {
 }
 
 /// The longest command: a draw.
-pub const MAX_COMMAND: usize = 1 + PACKED_BYTES;
+pub const MAX_COMMAND: usize = 1 + PIXELS;
 /// The longest reply: a version.
 pub const MAX_REPLY: usize = 6;
 
@@ -32,7 +32,7 @@ pub enum Command {
     GetVersion,
     /// Reboot into the RP2040's ROM UF2 bootloader.
     Bootloader,
-    /// Show a whole frame.
+    /// Show a whole frame: one code per pixel.
     Draw(Frame),
 }
 
@@ -59,8 +59,6 @@ pub struct Version {
     pub minor: u8,
     pub patch: u8,
     pub pre_release: bool,
-    /// Bits per pixel the firmware's draw command expects.
-    pub bits_per_pixel: u8,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -87,7 +85,7 @@ impl Command {
             opcode::GET_BRIGHTNESS => Command::GetBrightness,
             opcode::GET_VERSION => Command::GetVersion,
             opcode::BOOTLOADER => Command::Bootloader,
-            opcode::DRAW => Command::Draw(Frame::unpack(need(PACKED_BYTES)?.try_into().unwrap())),
+            opcode::DRAW => Command::Draw(Frame::from_codes(need(PIXELS)?.try_into().unwrap())),
             _ => {
                 return Err(Error {
                     code: ErrorCode::UnknownOpcode,
@@ -106,7 +104,7 @@ impl Command {
             Command::Bootloader => out.push(opcode::BOOTLOADER),
             Command::Draw(frame) => {
                 out.push(opcode::DRAW);
-                out.extend(&frame.pack());
+                out.extend(frame.codes());
             }
         }
         out
@@ -124,7 +122,7 @@ impl Reply {
                 v.minor,
                 v.patch,
                 v.pre_release as u8,
-                v.bits_per_pixel,
+                u8::BITS as u8,
             ]),
             Reply::Error(e) => out.extend(&[opcode::ERROR, e.code as u8, e.opcode]),
         }
@@ -135,11 +133,11 @@ impl Reply {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::frame::{MAX_CODE, PIXELS};
+    use crate::frame::PIXELS;
 
     fn every_command() -> [Command; 5] {
         let mut codes = [0u8; PIXELS];
-        codes[0] = MAX_CODE;
+        codes[0] = u8::MAX;
         codes[PIXELS - 1] = 3;
         [
             Command::SetBrightness(200),
@@ -155,6 +153,14 @@ mod tests {
         for c in every_command() {
             assert_eq!(Command::decode(&c.encode()), Ok(c));
         }
+    }
+
+    #[test]
+    fn a_draw_is_the_opcode_then_the_codes_as_they_are() {
+        let codes: [u8; PIXELS] = core::array::from_fn(|i| (i * 5) as u8);
+        let wire = Command::Draw(Frame::from_codes(codes)).encode();
+        assert_eq!(wire[0], opcode::DRAW);
+        assert_eq!(&wire[1..], &codes[..]);
     }
 
     #[test]
@@ -201,7 +207,6 @@ mod tests {
             minor: 2,
             patch: 3,
             pre_release: true,
-            bits_per_pixel: 5,
         };
         assert_eq!(
             Reply::Brightness(7).encode().as_slice(),
@@ -209,7 +214,7 @@ mod tests {
         );
         assert_eq!(
             Reply::Version(v).encode().as_slice(),
-            &[opcode::GET_VERSION, 1, 2, 3, 1, 5]
+            &[opcode::GET_VERSION, 1, 2, 3, 1, 8]
         );
         let e = Reply::Error(Error {
             code: ErrorCode::NotPermitted,

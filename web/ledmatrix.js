@@ -4,29 +4,16 @@
 export const WIDTH = 9;
 export const HEIGHT = 34;
 export const PIXELS = WIDTH * HEIGHT;
-export const BITS = 5;
+export const BITS = 8;
 export const MAX_CODE = (1 << BITS) - 1;
 
 export const OP = { setBrightness: 0x01, bootloader: 0x02, getBrightness: 0x03, getVersion: 0x04, draw: 0x05, error: 0x7f };
-
-export function packFrame(codes) {
-  const out = new Uint8Array(Math.ceil((PIXELS * BITS) / 8));
-  codes.forEach((code, i) => {
-    for (let b = 0; b < BITS; b++) {
-      if ((Math.min(code, MAX_CODE) >> (BITS - 1 - b)) & 1) {
-        const bit = i * BITS + b;
-        out[bit >> 3] |= 0x80 >> (bit & 7);
-      }
-    }
-  });
-  return out;
-}
 
 export const command = {
   setBrightness: (b) => Uint8Array.of(OP.setBrightness, b),
   getBrightness: () => Uint8Array.of(OP.getBrightness),
   getVersion: () => Uint8Array.of(OP.getVersion),
-  draw: (codes) => Uint8Array.of(OP.draw, ...packFrame(codes)),
+  draw: (codes) => Uint8Array.of(OP.draw, ...codes),
 };
 
 export function decodeReply(m) {

@@ -2,7 +2,7 @@
 //! reads, and one command per transport end to end.
 
 use ledmatrix_protocol::command::{opcode, Command};
-use ledmatrix_protocol::frame::{Frame, MAX_CODE, PIXELS};
+use ledmatrix_protocol::frame::{Frame, PIXELS};
 use ledmatrix_protocol::{hid as phid, midi as pmidi, serial as pserial, Reply, State};
 use ledmatrix_usb::Module;
 use std::collections::{HashMap, VecDeque};
@@ -275,7 +275,7 @@ fn device_descriptor() {
         );
         assert_eq!(&d[8..12], &[0xAC, 0x32, 0x20, 0x00], "32ac:0020");
         assert_eq!(u16::from_le_bytes([d[12], d[13]]), ledmatrix_usb::RELEASE);
-        assert_eq!(ledmatrix_usb::RELEASE, 0x0030, "0.3.0 as 0xJJMN");
+        assert_eq!(ledmatrix_usb::RELEASE, 0x0040, "0.4.0 as 0xJJMN");
     });
 }
 
@@ -421,9 +421,7 @@ fn hid_eps(h: &Host) -> (u8, u8) {
 }
 
 fn frame() -> Frame {
-    Frame::from_codes(std::array::from_fn::<u8, PIXELS, _>(|i| {
-        (i as u8) % (MAX_CODE + 1)
-    }))
+    Frame::from_codes(std::array::from_fn::<u8, PIXELS, _>(|i| i as u8))
 }
 
 fn serial(message: &[u8]) -> Vec<u8> {
@@ -543,7 +541,7 @@ fn closing_the_port_right_after_a_frame_keeps_the_frame() {
         let (out, _) = serial_eps(h);
         h.control(0x21, 0x22, 1, 0, 0);
         let wire = serial(&Command::Draw(frame()).encode());
-        let (head, tail) = wire.split_at(192);
+        let (head, tail) = wire.split_at(wire.len() / 64 * 64);
         h.send(out, head, 64);
         // The last packet and the close arrive in the same poll.
         let mut s = h.bus.lock().unwrap();
@@ -553,4 +551,33 @@ fn closing_the_port_right_after_a_frame_keeps_the_frame() {
         h.pump();
         assert_eq!(h.state.frame, frame());
     });
+}
+
+/// Sends 60 distinct draws in a row, each `packets` OUT packets long, and checks each lands.
+fn sixty_draws(eps: fn(&Host) -> (u8, u8), encode: fn(&[u8]) -> Vec<u8>, packets: usize) {
+    with_host(|h| {
+        let out = eps(h).0;
+        for k in 0..60 {
+            let frame = Frame::from_codes(std::array::from_fn(|i| (i * 7 + k * 13) as u8));
+            let bytes = encode(&Command::Draw(frame.clone()).encode());
+            assert_eq!(bytes.len().div_ceil(64), packets);
+            h.send(out, &bytes, 64);
+            assert_eq!(h.state.frame, frame, "draw {k}");
+        }
+    });
+}
+
+#[test]
+fn sixty_serial_draws_of_five_bulk_packets_each() {
+    sixty_draws(serial_eps, serial, 5);
+}
+
+#[test]
+fn sixty_midi_draws_of_eight_bulk_packets_each() {
+    sixty_draws(midi_eps, sysex_usb, 8);
+}
+
+#[test]
+fn sixty_hid_draws_of_five_interrupt_packets_each() {
+    sixty_draws(hid_eps, |m| phid::encode_command(m).to_vec(), 5);
 }

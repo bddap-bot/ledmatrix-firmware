@@ -23,5 +23,5 @@ for (const [name, want] of Object.entries(v.replies)) {
   assert.equal(hex(m), want.message, name);
   assert.ok(decodeReply(m), name);
 }
-assert.equal(decodeReply(bytes(v.replies.version.message)).bits, BITS, "the page packs at the firmware's depth");
+assert.equal(decodeReply(bytes(v.replies.version.message)).bits, BITS, "the page sends the firmware's depth");
 console.log(`ok ${Object.keys(v.commands).length} commands, ${Object.keys(v.replies).length} replies`);
