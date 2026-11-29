@@ -13,17 +13,22 @@ const fn curve() -> [u8; 256] {
     let mut table = [0u8; 256];
     let mut c = 0;
     while c < 256 {
-        let l = 100.0 * c as f64 / 255.0;
-        let y = if l <= 8.0 {
-            l / 903.3
-        } else {
-            let t = (l + 16.0) / 116.0;
-            t * t * t
-        };
-        table[c] = (255.0 * y + 0.5) as u8;
+        table[c] = (255.0 * luminance(c as u8) + 0.5) as u8;
         c += 1;
     }
     table
+}
+
+/// Relative luminance (0–1) of CIE 1976 lightness L* = 100 · code / 255: what each code
+/// asks of the panel.
+pub const fn luminance(code: u8) -> f64 {
+    let l = 100.0 * code as f64 / 255.0;
+    if l <= 8.0 {
+        l / 903.3
+    } else {
+        let t = (l + 16.0) / 116.0;
+        t * t * t
+    }
 }
 
 /// Pixel `x + WIDTH * y` holds its code.

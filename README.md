@@ -176,6 +176,76 @@ python3 examples/animate.py --serial --port /dev/ttyACM1
 
 Ctrl-C blanks the panel and exits.
 
+## Calibrating the lightness curve
+
+The code-to-duty table assumes the panel's light is proportional to PWM duty.
+`examples/calibrate.py` shows a test sequence while a phone camera films the panel, and
+`examples/calibrate_analyze.py` turns the video into the light each duty gives. It needs no
+calibration build of the firmware: the draw command already sets known duties, and the
+brightness command scales the driver's current.
+
+A camera's tone curve is unknown and nonlinear, so the analysis solves for it rather than
+trusting pixel values. The sequence repeats at nine brightness values from 255 down to 1.
+Each repeat shows dithered patterns lighting a known share of the LEDs (3/4, 1/2 and 1/4);
+filmed out of focus, each is an even glow, and in the panel's middle, where the analysis
+reads it, that glow has exactly its share of the fully lit panel's light, whatever the
+camera does to it. Each repeat also shows the whole panel at every duty
+from 1 to 12 and then at duties about 15 % apart up to 252. One curve from pixel value to
+light, one exposure per brightness and one light per duty must explain every frame: a duty
+seen at several brightnesses ties the curve together wherever it lands, and the dithered
+frames fix its scale. Sparse grids light every fourth LED in each direction to measure each
+of the 306 LEDs on its own, and an L-shaped marker tells which side is column 0 and row 0.
+
+Shooting:
+
+1. A dark room, with the computer's screen dimmed or out of the picture. The phone on a
+   stand about 25 cm away, the panel filling most of the frame. Do not touch the phone while
+   it records.
+2. Blur the panel: lay a sheet of printer paper over it, held about 3 mm above it (two coins
+   at each end), or use a manual-focus mode set closer than the panel. The script first
+   shows a dim checkerboard; it should look like an even glow with no dots.
+3. Video mode at a fixed 24–60 fps, HDR video and stabilisation off. Lock exposure and
+   focus on that dim glow (tap and hold it, or a manual mode with fixed ISO, shutter and
+   white balance); it is meant to look dim, since most frames are brighter.
+4. Start recording, then press Enter in the terminal. The sequence runs by itself for under
+   three minutes; stop recording when the script prints "Done".
+5. Copy the video file to the computer at original quality, not a compressed copy.
+
+```sh
+python3 examples/calibrate.py               # over MIDI, like animate.py
+python3 examples/calibrate.py --serial      # or the serial port
+```
+
+Analysis (needs numpy, matplotlib and ffmpeg):
+
+```sh
+python3 examples/calibrate_analyze.py video.mp4    # writes video.calibration/
+```
+
+It writes:
+
+- `report.txt`: the verdict, and each sampled duty's light relative to duty 255 with its
+  standard error. "Video unusable" means the frames contradict the method, for one of
+  three reasons it names: the dithered frames still show their dots (blur more), the frames
+  disagree with one tone curve (lock exposure and focus), or the orientation marker is
+  ambiguous (keep the whole panel in frame).
+- `chart.png`: measured light against duty, and each LED's light against its neighbourhood.
+- `pwm.rs`: only when the measurement disagrees with the linear assumption, a replacement
+  for the `PWM` table in `protocol/src/frame.rs` that gives each code the duty whose measured
+  light is nearest its target. Adopting it replaces `curve()`, so the tests there and this
+  README's account of shared duties change with it; `UPDATE_VECTORS=1 cargo test` then
+  refreshes `web/vectors.json`, which the analysis reads.
+- `report.json`: everything, including the recovered camera curve and each duty's light read
+  at each brightness on its own, which shows whether the curve's shape depends on brightness.
+
+`examples/calibrate_synth.py`, run by hand, proves the analysis without hardware. It films the
+sequence twice through a simulated camera (an unknown tone curve, a black pedestal, stray
+light, vignetting, diffuser texture, noise, compression, a tilted view and a drifting clock):
+once on a panel whose light is neither linear in duty nor a power law, once on a linear one,
+both with uneven LEDs and one LED 20 % dim. It checks that each verdict is right, that every
+duty's light comes back within three standard errors (or under the bound given for one too
+dark to read), and that the LED-to-LED map finds the dim LED.
+
 ## Building
 
 ```sh
@@ -190,7 +260,8 @@ Tests run on the build machine, no hardware needed:
 ```sh
 cargo test                     # command core, codecs, panel writes, USB descriptors and transports
 node web/ledmatrix.test.mjs    # the page's encoder against web/vectors.json
-python3 -m unittest discover -s examples   # the animation script's encoders, MIDI and serial output
+python3 -m unittest discover -s examples   # the animation script's encoders, MIDI and serial output, the calibration schedule
+python3 examples/calibrate_synth.py        # the calibration analysis on simulated video (numpy, matplotlib, ffmpeg)
 ```
 
 `cargo test` drives the whole USB device (enumeration, descriptors, commands on each
@@ -231,7 +302,7 @@ linker map ends below that block, and it only reads it.
 | `usb/` | the composite USB device: the CDC, MIDI and HID classes and the loop that feeds each into the core |
 | `ledmatrix/` | the firmware binary: board setup, the LED driver, the main loop |
 | `web/` | the Web MIDI page, its encoder and the shared test vectors |
-| `examples/` | the animation script and its tests |
+| `examples/` | the animation and calibration scripts and their tests |
 
 ## Licence
 

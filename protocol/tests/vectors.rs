@@ -1,10 +1,11 @@
 //! Byte-exact examples of every command and reply, as SysEx and as serial frames, in
 //! `web/vectors.json`, so the browser page's and the Python example's encoders are checked
-//! against the same bytes. `UPDATE_VECTORS=1`
-//! rewrites the file after an intended format change.
+//! against the same bytes; the file also carries each code's duty and target luminance,
+//! which the calibration analysis reads. `UPDATE_VECTORS=1` rewrites the file after an
+//! intended format change.
 
 use ledmatrix_protocol::command::{Command, Error, ErrorCode, Reply};
-use ledmatrix_protocol::frame::{Frame, PIXELS};
+use ledmatrix_protocol::frame::{luminance, Frame, PIXELS, PWM};
 use ledmatrix_protocol::{midi, serial, VERSION};
 use serde_json::{json, Value};
 
@@ -42,6 +43,8 @@ fn vectors() -> Value {
     ];
     json!({
         "draw_codes": codes.to_vec(),
+        "pwm": PWM.to_vec(),
+        "luminance": (0..=255).map(luminance).collect::<Vec<_>>(),
         "commands": commands.iter().map(|(n, c)| (n.to_string(), transports(&c.encode()))).collect::<serde_json::Map<_, _>>(),
         "replies": replies.iter().map(|(n, r)| (n.to_string(), transports(&r.encode()))).collect::<serde_json::Map<_, _>>(),
     })
