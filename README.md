@@ -22,7 +22,7 @@ without root on Linux. Compared with the stock firmware:
 - **Off when dark.** The LED driver is shut down whenever nothing would be lit: an all-black
   frame, brightness 0, the laptop asleep (its EC pulls the module connector's `SLEEP#` line
   low; early boards that leave the line unconnected are detected at boot and ignore it), or
-  USB suspend. The next lit frame turns it back on.
+  USB suspend.
 
 ## Commands
 
@@ -39,8 +39,8 @@ size.
 | `05` | draw | 306 bytes: one per pixel | none |
 | | error | | `7F <code> <opcode>`: 1 unknown opcode, 2 too short, 3 not allowed on this transport |
 
-Brightness sets the driver's global current, so it costs one register write and leaves all
-grey levels intact. It starts at 51 (20 %), as in the stock firmware, and is not stored.
+Brightness sets the driver's global current, so it leaves all grey levels intact. It
+starts at 51 (20 %), as in the stock firmware, and is not stored.
 
 Replies are not held for a host that does not read them: serial queues up to 128 bytes of
 them, and MIDI and HID hold one at a time, so read each reply before asking again.
@@ -73,8 +73,8 @@ lets a message span any number of USB packets and several messages share one. By
 not start a valid header are skipped until the next one. Opening or closing the port
 discards a half-received message. The baud rate is irrelevant.
 
-The stock firmware's bootloader command is accepted as well, as the stock firmware takes
-it: a USB packet holding just `32 AC 02` (or `32 AC 02 00`) while no frame is in progress.
+The stock firmware's bootloader command is accepted as well: a USB packet holding just
+`32 AC 02` (or `32 AC 02 00`) while no frame is in progress.
 So the vendor's tools can still reboot the module into the bootloader: `inputmodule-control led-matrix
 --bootloader`, the Python tool's bootloader and firmware-update commands, and the web tool's
 bootloader button. Everything else they send is ignored.
@@ -149,7 +149,7 @@ still being written, is on the panel in about 12 ms: 5 ms of USB plus two 3.3 ms
 `web/index.html` draws on the panel over Web MIDI: paint pixels, load an image (scaled to
 9 × 34 and converted to lightness codes), set the brightness, read the version. Web MIDI
 needs a secure context, which `localhost` is, so serve the directory and open it in a
-Chromium-based browser (Firefox asks for a site permission add-on before it allows SysEx):
+Chromium-based browser:
 
 ```sh
 python3 -m http.server -d web 8000    # then open http://localhost:8000

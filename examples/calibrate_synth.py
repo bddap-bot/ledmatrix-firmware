@@ -2,15 +2,16 @@
 """Proves calibrate_analyze.py without hardware: films calibrate.py's sequence on a simulated
 panel through a simulated camera, analyses the video, and checks the recovered curve.
 
-The panel's light is deliberately not linear in duty and not a power law, its current steps
-are not proportional, every LED has its own gain, and the camera has an unknown
-toe-and-shoulder tone curve, a black pedestal, stray light, vignetting, a diffuser's
-texture, noise, H.264 compression, a tilted view and a clock that drifts against the
-script's, with one LED planted 20 % dim. Exit status 0 means the analysis found no problem
-with the video, every sampled duty's light came back within three standard errors (or, for
-one too dark to read, under the bound reported for it), the verdict on the linear
-assumption is right, and the LED-to-LED map is within MAP_TOLERANCE rms of the planted
-gains with the planted LED the dimmest. Needs numpy, matplotlib and ffmpeg.
+It runs twice: on a panel whose light is neither linear in duty nor a power law, and on a
+linear one. On both, the current steps are not proportional, every LED has its own gain,
+and the camera has an unknown toe-and-shoulder tone curve, a black pedestal, stray light,
+vignetting, a diffuser's texture, noise, H.264 compression, a tilted view and a clock that
+drifts against the script's, with one LED planted 20 % dim. Exit status 0 means the
+analysis found no problem with the video, every sampled duty's light came back within three
+standard errors (or, for one too dark to read, under the bound reported for it), the
+verdict on the linear assumption is right, and the LED-to-LED map is within MAP_TOLERANCE
+rms of the planted gains with the planted LED the dimmest. Needs numpy, matplotlib and
+ffmpeg.
 """
 
 import argparse

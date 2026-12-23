@@ -2,9 +2,9 @@
 //!
 //! The driver is powered down (hardware shutdown) whenever nothing would be lit: an all-black
 //! frame, brightness 0, or the host asleep. Brightness goes to the driver's global current
-//! register, so it costs one register write and leaves every grey level intact. The driver
-//! keeps its registers through a shutdown (the stock firmware relies on it: it sets the
-//! current scaling once at boot and sleeps the same way), so a wake rewrites only what changed.
+//! register, so it leaves every grey level intact. The driver keeps its registers
+//! through a shutdown (the stock firmware relies on it: it sets the current scaling once at
+//! boot and sleeps the same way), so a wake rewrites only what changed.
 
 use crate::frame::{HEIGHT, PWM, WIDTH};
 use crate::{Frame, State};

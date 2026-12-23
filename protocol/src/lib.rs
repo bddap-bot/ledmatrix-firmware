@@ -1,8 +1,7 @@
 //! The LED Matrix's command core and wire formats.
 //!
 //! Every transport hands [`State::respond`] the bytes of one command and sends back the bytes
-//! of its reply, each in its own framing ([`serial`], [`midi`], [`hid`]). Nothing here knows
-//! about USB endpoints or the LED driver, so all of it runs in host tests.
+//! of its reply, each in its own framing ([`serial`], [`midi`], [`hid`]).
 #![no_std]
 
 mod bytes;

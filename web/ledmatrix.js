@@ -1,5 +1,5 @@
-// The LED Matrix wire format for Web MIDI: commands, the perceptual pixel scale and the
-// SysEx packing. Checked against vectors.json by ledmatrix.test.mjs.
+// The LED Matrix wire format for Web MIDI: commands and SysEx packing, checked against
+// vectors.json by ledmatrix.test.mjs, and the perceptual pixel scale.
 
 export const WIDTH = 9;
 export const HEIGHT = 34;

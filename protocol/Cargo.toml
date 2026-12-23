@@ -1,6 +1,6 @@
 [package]
 name = "ledmatrix-protocol"
-description = "Commands, state and wire formats of the LED Matrix firmware, free of any transport or hardware"
+description = "Commands, state and wire formats of the LED Matrix firmware"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

@@ -1,5 +1,5 @@
 //! Drives the composite device through a simulated bus: enumeration, the descriptors a host
-//! reads, and one command per transport end to end.
+//! reads, and commands on each transport end to end.
 
 use ledmatrix_protocol::command::{opcode, Command};
 use ledmatrix_protocol::frame::{Frame, PIXELS};

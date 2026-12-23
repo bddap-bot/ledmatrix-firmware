@@ -3,8 +3,8 @@
 //! The length makes a frame independent of how the byte stream is cut into USB packets.
 //! Bytes that do not start a header are skipped until the next one.
 //!
-//! The stock firmware's bootloader command is accepted too, in the stock firmware's own terms:
-//! a USB packet holding just `32 AC 02` (its tools add a `00`) while no frame is in progress.
+//! The stock firmware's bootloader command is accepted too: a USB packet holding just
+//! `32 AC 02` (its tools add a `00`) while no frame is in progress.
 //! Matching whole packets keeps those bytes inside pixel data from rebooting the module.
 
 use crate::command::{opcode, MAX_COMMAND, MAX_REPLY};
