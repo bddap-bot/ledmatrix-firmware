@@ -24,7 +24,7 @@ pub const fn sysex_len(n: usize) -> usize {
     3 + packed_len(n)
 }
 
-/// Event packets needed for a SysEx message of `n` raw bytes.
+/// Bytes of the event packets that carry an `n`-byte SysEx message.
 pub const fn usb_len(n: usize) -> usize {
     4 * n.div_ceil(3)
 }

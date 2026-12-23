@@ -32,7 +32,7 @@ pub struct Module<'a, B: UsbBus> {
     hid_rx: protocol::hid::Decoder,
     /// DTR as last seen: a host opening or closing the port changes it.
     dtr: bool,
-    /// The device was configured when it last left the bus's other states.
+    /// The last bus state other than suspend was configured.
     configured: bool,
 }
 

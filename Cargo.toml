@@ -1,7 +1,7 @@
 [workspace]
 resolver = "2"
 members = ["protocol", "usb", "ledmatrix"]
-# The firmware only builds for thumbv6m-none-eabi; everything else is host code.
+# The firmware only builds for thumbv6m-none-eabi.
 default-members = ["protocol", "usb"]
 
 [workspace.package]

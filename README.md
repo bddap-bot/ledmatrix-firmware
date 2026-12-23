@@ -298,7 +298,7 @@ linker map ends below that block, and it only reads it.
 
 | Path | |
 |---|---|
-| `protocol/` | the command core (`State::respond`), frame format, panel write planning, and the serial, MIDI and HID codecs; no hardware, all host-tested |
+| `protocol/` | the command core (`State::respond`), frame format, panel write planning, and the serial, MIDI and HID codecs; all host-tested |
 | `usb/` | the composite USB device: the CDC, MIDI and HID classes and the loop that feeds each into the core |
 | `ledmatrix/` | the firmware binary: board setup, the LED driver, the main loop |
 | `web/` | the Web MIDI page, its encoder and the shared test vectors |

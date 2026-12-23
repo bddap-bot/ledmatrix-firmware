@@ -20,8 +20,8 @@ pub enum Transport {
 }
 
 impl Transport {
-    /// The one place a command is restricted by link. A browser reaches MIDI and HID, so the
-    /// bootloader reset, which leaves the module open to any image, is serial-only.
+    /// The one place a command is restricted by link. The bootloader reset,
+    /// which leaves the module open to any image, is serial-only.
     pub fn permits(self, command: &Command) -> bool {
         match command {
             Command::Bootloader => self == Transport::Serial,

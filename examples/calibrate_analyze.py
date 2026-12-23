@@ -401,8 +401,7 @@ def fit_curve(states, values, dark, ceiling):
 
 
 def fit_power(duty, ln_l, sigma):
-    """L = ((d - d0) / (255 - d0))^gamma, by weighted least squares in ln L on a grid: a
-    two-number summary of the measured curve for the chart and the report."""
+    """L = ((d - d0) / (255 - d0))^gamma, by weighted least squares in ln L on a grid."""
     d0s = np.arange(-6.0, 6.0, 0.01)
     gammas = np.arange(0.6, 1.6, 0.001)
     chi = np.empty((len(d0s), len(gammas)))
